@@ -1,0 +1,165 @@
+use crate::{config::SolanaConfig, error::{ApiError, ApiResult}};
+use mpl_bubblegum::{
+    accounts::TreeConfig,
+    instructions::{CreateTreeConfigV2Builder, MintV2Builder},
+    types::{MetadataArgsV2, TokenStandard},
+};
+use solana_client::rpc_client::RpcClient;
+use solana_program3::{instruction::Instruction as LegacyInstruction, pubkey::Pubkey as LegacyPubkey};
+use solana_sdk::{
+    instruction::{AccountMeta, Instruction},
+    pubkey::Pubkey,
+    signature::Keypair,
+    signer::Signer,
+    transaction::Transaction,
+};
+use std::{str::FromStr, time::{SystemTime, UNIX_EPOCH}};
+
+pub struct Minter {
+    rpc: RpcClient,
+    fee_payer: Keypair,
+    fee_payer_legacy: LegacyPubkey,
+    merkle_tree: LegacyPubkey,
+    tree_config: LegacyPubkey,
+    metadata_base_uri: String,
+}
+
+impl Minter {
+    pub fn new(config: &SolanaConfig) -> Result<Self, String> {
+        let fee_payer = Keypair::try_from_base58_string(&config.fee_payer_keypair)
+            .map_err(|err| format!("invalid fee payer keypair: {err}"))?;
+        let fee_payer_legacy = legacy_pubkey(&fee_payer.pubkey().to_string())?;
+        let merkle_tree = legacy_pubkey(&config.merkle_tree)?;
+        let tree_config = legacy_pubkey(&config.tree_config)?;
+
+        Ok(Self {
+            rpc: RpcClient::new(config.rpc_url.clone()),
+            fee_payer,
+            fee_payer_legacy,
+            merkle_tree,
+            tree_config,
+            metadata_base_uri: config.metadata_base_uri.clone(),
+        })
+    }
+
+    pub fn create_tree(&self, max_depth: u32, max_buffer_size: u32) -> Result<(String, String), String> {
+        let tree = Keypair::new();
+        let tree_key = legacy_pubkey(&tree.pubkey().to_string())?;
+        let (tree_config, _) = TreeConfig::find_pda(&tree_key);
+
+        let legacy_ix = CreateTreeConfigV2Builder::new()
+            .tree_config(tree_config)
+            .merkle_tree(tree_key)
+            .payer(self.fee_payer_legacy)
+            .tree_creator(Some(self.fee_payer_legacy))
+            .max_depth(max_depth)
+            .max_buffer_size(max_buffer_size)
+            .public(true)
+            .instruction();
+
+        let payer_pubkey = self.fee_payer.pubkey();
+        let blockhash = self.rpc.get_latest_blockhash().map_err(|err| format!("blockhash failed: {err}"))?;
+        let mut transaction = Transaction::new_with_payer(&[convert_instruction(legacy_ix)], Some(&payer_pubkey));
+        transaction
+            .try_partial_sign(&[&self.fee_payer, &tree], blockhash)
+            .map_err(|err| format!("sign failed: {err}"))?;
+        self.send_and_confirm(&transaction)
+            .map_err(|err| format!("create tree failed: {}", err.message))?;
+
+        Ok((tree.pubkey().to_string(), tree_config.to_string()))
+    }
+
+    pub async fn mint_ticket(
+        &self,
+        ticket_number: &str,
+        owner_wallet: &str,
+        event_name: &str,
+    ) -> ApiResult<(String, String)> {
+        let owner = legacy_pubkey(owner_wallet)
+            .map_err(|err| ApiError::bad_request(format!("invalid owner wallet: {err}")))?;
+        let nonce = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map_err(|err| ApiError::internal(format!("system clock error: {err}")))?
+            .as_nanos() as u64;
+        let asset_id = mpl_bubblegum::utils::get_asset_id(&self.merkle_tree, nonce);
+
+        let metadata = MetadataArgsV2 {
+            name: format!("Chulla #{} - {}", ticket_number, event_name),
+            symbol: String::from("CHULLA"),
+            uri: format!(
+                "{}/{}.json",
+                self.metadata_base_uri.trim_end_matches('/'),
+                ticket_number
+            ),
+            seller_fee_basis_points: 0,
+            primary_sale_happened: true,
+            is_mutable: false,
+            token_standard: Some(TokenStandard::NonFungible),
+            creators: Vec::new(),
+            collection: None,
+        };
+
+        let legacy_ix = MintV2Builder::new()
+            .tree_config(self.tree_config)
+            .payer(self.fee_payer_legacy)
+            .tree_creator_or_delegate(Some(self.fee_payer_legacy))
+            .leaf_owner(owner)
+            .leaf_delegate(Some(owner))
+            .merkle_tree(self.merkle_tree)
+            .metadata(metadata)
+            .instruction();
+
+        let payer_pubkey = self.fee_payer.pubkey();
+        let blockhash = self
+            .rpc
+            .get_latest_blockhash()
+            .map_err(|err| ApiError::internal(format!("solana blockhash failed: {err}")))?;
+        let mut transaction =
+            Transaction::new_with_payer(&[convert_instruction(legacy_ix)], Some(&payer_pubkey));
+        transaction
+            .try_partial_sign(&[&self.fee_payer], blockhash)
+            .map_err(|err| ApiError::internal(format!("solana sign failed: {err}")))?;
+
+        let signature = self.send_and_confirm(&transaction)?;
+        Ok((signature.to_string(), asset_id.to_string()))
+    }
+
+    fn send_and_confirm(&self, transaction: &Transaction) -> ApiResult<solana_sdk::signature::Signature> {
+        let signature = self
+            .rpc
+            .send_transaction(transaction)
+            .map_err(|err| ApiError::internal(format!("solana send failed: {err}")))?;
+        let confirmed = self
+            .rpc
+            .confirm_transaction(&signature)
+            .map_err(|err| ApiError::internal(format!("solana confirm failed: {err}")))?;
+        if !confirmed {
+            return Err(ApiError::internal("solana transaction was not confirmed"));
+        }
+        Ok(signature)
+    }
+}
+
+fn convert_instruction(legacy_ix: LegacyInstruction) -> Instruction {
+    Instruction {
+        program_id: modern_pubkey(legacy_ix.program_id),
+        accounts: legacy_ix
+            .accounts
+            .into_iter()
+            .map(|account| AccountMeta {
+                pubkey: modern_pubkey(account.pubkey),
+                is_signer: account.is_signer,
+                is_writable: account.is_writable,
+            })
+            .collect(),
+        data: legacy_ix.data,
+    }
+}
+
+fn legacy_pubkey(value: &str) -> Result<LegacyPubkey, String> {
+    LegacyPubkey::from_str(value).map_err(|err| format!("invalid solana pubkey: {err}"))
+}
+
+fn modern_pubkey(value: LegacyPubkey) -> Pubkey {
+    Pubkey::from(value.to_bytes())
+}
