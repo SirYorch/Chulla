@@ -2,6 +2,7 @@ mod auth;
 mod config;
 mod das;
 mod error;
+mod payments;
 mod routes;
 mod solana;
 mod state;

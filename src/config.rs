@@ -29,6 +29,15 @@ pub struct Config {
     pub offline_qr_ttl_secs: i64,
     /// Orígenes permitidos por CORS (`CHULLA_CORS_ORIGINS`, separados por coma; `*` = todos).
     pub cors_origins: Vec<String>,
+    /// Wallet de la plataforma que recibe los pagos en SOL (`CHULLA_PAYMENT_RECEIVER`).
+    pub payment_receiver: Option<String>,
+    /// RPC donde se verifican las transferencias (`CHULLA_PAYMENT_RPC_URL`; por defecto devnet).
+    pub payment_rpc_url: String,
+    /// Precio de referencia de 1 SOL en USD (`CHULLA_SOL_USD_RATE`). Debe coincidir con la app.
+    pub sol_usd_rate: f64,
+    /// Simula la verificación on-chain de pagos (`CHULLA_MOCK_CHAIN=true`): confirm acepta
+    /// cualquier firma no repetida. Solo para pruebas end-to-end sin SOL real.
+    pub mock_chain: bool,
 }
 
 impl Config {
@@ -95,6 +104,14 @@ impl Config {
                         .collect()
                 })
                 .unwrap_or_default(),
+            payment_receiver: optional("CHULLA_PAYMENT_RECEIVER"),
+            payment_rpc_url: optional("CHULLA_PAYMENT_RPC_URL")
+                .unwrap_or_else(|| String::from("https://api.devnet.solana.com")),
+            sol_usd_rate: optional("CHULLA_SOL_USD_RATE")
+                .and_then(|value| value.parse::<f64>().ok())
+                .filter(|rate| *rate > 0.0)
+                .unwrap_or(180.0),
+            mock_chain: flag("CHULLA_MOCK_CHAIN"),
         })
     }
 }

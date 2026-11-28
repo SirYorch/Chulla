@@ -298,6 +298,10 @@ mod tests {
             das_max_depth: 20,
             soulbound: false,
             offline_qr_ttl_secs: 86400,
+            payment_receiver: None,
+            payment_rpc_url: String::from("https://api.devnet.solana.com"),
+            sol_usd_rate: 180.0,
+            mock_chain: true,
             cors_origins: Vec::new(),
         }
     }

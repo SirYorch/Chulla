@@ -1,6 +1,7 @@
 use crate::{
     auth::AuthUser,
     error::{ApiError, ApiResult},
+    payments,
     routes::events::{ensure_organizer, load_event},
     state::SharedState,
     supabase::{eq, first_row},
@@ -142,6 +143,22 @@ pub async fn checkout(
     let price_cents = event["price_cents"].as_i64().unwrap_or(0);
     let currency = event["currency"].as_str().unwrap_or("USD").to_string();
 
+    // Con pagos reales el usuario paga desde su wallet: necesita wallet vinculada y
+    // la plataforma necesita su wallet receptora configurada.
+    let receiver =
+        if state.config.mock_payments {
+            None
+        } else {
+            if wallet.is_empty() {
+                return Err(ApiError::bad_request("link a Solana wallet before buying"));
+            }
+            Some(
+                state.config.payment_receiver.clone().ok_or_else(|| {
+                    ApiError::internal("CHULLA_PAYMENT_RECEIVER is not configured")
+                })?,
+            )
+        };
+
     // Cada unidad tiene su propia clave derivada: reintentar la compra completa
     // devuelve los mismos boletos (idempotente).
     let mut tickets = Vec::with_capacity(quantity as usize);
@@ -166,12 +183,122 @@ pub async fn checkout(
         payments.push(issued["payment"].clone());
     }
 
+    // Con pagos reales, la app manda una sola transferencia por el total y luego
+    // confirma su firma con POST /api/v1/payments/confirm.
+    let payment_request = match receiver {
+        None => Value::Null,
+        Some(receiver) => {
+            let mut lamports = 0u64;
+            let mut payment_ids = Vec::with_capacity(payments.len());
+            for payment in &payments {
+                let cents = payment["amount_cents"].as_i64().unwrap_or(0);
+                lamports += payments::lamports_for_cents(cents, state.config.sol_usd_rate);
+                payment_ids.push(payment["id"].clone());
+            }
+            json!({
+                "receiver": receiver,
+                "amount_lamports": lamports,
+                "amount_sol": payments::sol_string(lamports),
+                "payment_ids": payment_ids,
+            })
+        }
+    };
+
     Ok(Json(json!({
         "ticket": tickets.first().cloned().unwrap_or(Value::Null),
         "payment": payments.first().cloned().unwrap_or(Value::Null),
         "tickets": tickets,
         "payments": payments,
+        "payment_request": payment_request,
     })))
+}
+
+#[derive(Deserialize)]
+pub struct ConfirmPaymentsRequest {
+    pub payment_ids: Vec<String>,
+    /// Firma de la transacción de transferencia en Solana.
+    pub signature: String,
+}
+
+/// Verifica en la cadena la transferencia de SOL que cubre los pagos pendientes y los
+/// marca como pagados. Solo acepta transferencias firmadas por la wallet vinculada.
+pub async fn confirm_payments(
+    State(state): State<SharedState>,
+    user: AuthUser,
+    Json(body): Json<ConfirmPaymentsRequest>,
+) -> ApiResult<Json<Value>> {
+    if body.payment_ids.is_empty() || body.payment_ids.len() > MAX_CHECKOUT_QUANTITY as usize {
+        return Err(ApiError::bad_request("payment_ids must have 1 to 10 items"));
+    }
+    let signature = body.signature.trim();
+    if signature.is_empty() || signature.len() > 128 {
+        return Err(ApiError::bad_request("invalid transaction signature"));
+    }
+    let receiver = state
+        .config
+        .payment_receiver
+        .clone()
+        .ok_or_else(|| ApiError::internal("CHULLA_PAYMENT_RECEIVER is not configured"))?;
+
+    let profile = first_row(
+        state
+            .supabase
+            .query("profiles", &[eq("id", &user.id)])
+            .await?,
+    )
+    .await?;
+    let wallet = profile["wallet_address"].as_str().unwrap_or("").to_string();
+    if wallet.is_empty() {
+        return Err(ApiError::bad_request("link a Solana wallet before paying"));
+    }
+
+    // Revisa que cada pago sea del usuario y siga pendiente; suma lo que debe pagarse.
+    let mut total_lamports = 0u64;
+    for payment_id in &body.payment_ids {
+        let payment = first_row(
+            state
+                .supabase
+                .query("payments", &[eq("id", payment_id)])
+                .await?,
+        )
+        .await?;
+        let ticket = first_row(
+            state
+                .supabase
+                .query("tickets", &[eq("payment_id", payment_id)])
+                .await?,
+        )
+        .await?;
+        if ticket["owner_id"].as_str() != Some(user.id.as_str()) {
+            return Err(ApiError::forbidden("payment belongs to another user"));
+        }
+        if payment["status"].as_str() != Some("pending") {
+            return Err(ApiError::conflict("payment is not pending"));
+        }
+        let cents = payment["amount_cents"].as_i64().unwrap_or(0);
+        total_lamports += payments::lamports_for_cents(cents, state.config.sol_usd_rate);
+    }
+
+    // Una firma solo puede usarse una vez.
+    let used = state
+        .supabase
+        .query("payments", &[eq("external_id", signature)])
+        .await?;
+    if !used.is_empty() {
+        return Err(ApiError::conflict("transaction signature already used"));
+    }
+
+    if !state.config.mock_chain {
+        let transaction =
+            payments::fetch_transaction(&state.config.payment_rpc_url, signature).await?;
+        payments::check_transfer(&transaction, &wallet, &receiver, total_lamports)?;
+    }
+
+    let mut confirmed = Vec::with_capacity(body.payment_ids.len());
+    for payment_id in &body.payment_ids {
+        confirmed.push(finalize_payment(&state, payment_id, Some(signature.to_string())).await?);
+    }
+    Ok(Json(json!({ "payments": confirmed })))
 }
 
 async fn issue_one(
