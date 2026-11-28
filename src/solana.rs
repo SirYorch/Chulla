@@ -1,11 +1,16 @@
-use crate::{config::SolanaConfig, error::{ApiError, ApiResult}};
+use crate::{
+    config::SolanaConfig,
+    error::{ApiError, ApiResult},
+};
 use mpl_bubblegum::{
     accounts::TreeConfig,
     instructions::{CreateTreeConfigV2Builder, MintV2Builder},
     types::{MetadataArgsV2, TokenStandard},
 };
 use solana_client::rpc_client::RpcClient;
-use solana_program3::{instruction::Instruction as LegacyInstruction, pubkey::Pubkey as LegacyPubkey};
+use solana_program3::{
+    instruction::Instruction as LegacyInstruction, pubkey::Pubkey as LegacyPubkey,
+};
 use solana_sdk::{
     instruction::{AccountMeta, Instruction},
     pubkey::Pubkey,
@@ -13,7 +18,10 @@ use solana_sdk::{
     signer::Signer,
     transaction::Transaction,
 };
-use std::{str::FromStr, time::{SystemTime, UNIX_EPOCH}};
+use std::{
+    str::FromStr,
+    time::{SystemTime, UNIX_EPOCH},
+};
 
 pub struct Minter {
     rpc: RpcClient,
@@ -42,7 +50,11 @@ impl Minter {
         })
     }
 
-    pub fn create_tree(&self, max_depth: u32, max_buffer_size: u32) -> Result<(String, String), String> {
+    pub fn create_tree(
+        &self,
+        max_depth: u32,
+        max_buffer_size: u32,
+    ) -> Result<(String, String), String> {
         let tree = Keypair::new();
         let tree_key = legacy_pubkey(&tree.pubkey().to_string())?;
         let (tree_config, _) = TreeConfig::find_pda(&tree_key);
@@ -58,8 +70,12 @@ impl Minter {
             .instruction();
 
         let payer_pubkey = self.fee_payer.pubkey();
-        let blockhash = self.rpc.get_latest_blockhash().map_err(|err| format!("blockhash failed: {err}"))?;
-        let mut transaction = Transaction::new_with_payer(&[convert_instruction(legacy_ix)], Some(&payer_pubkey));
+        let blockhash = self
+            .rpc
+            .get_latest_blockhash()
+            .map_err(|err| format!("blockhash failed: {err}"))?;
+        let mut transaction =
+            Transaction::new_with_payer(&[convert_instruction(legacy_ix)], Some(&payer_pubkey));
         transaction
             .try_partial_sign(&[&self.fee_payer, &tree], blockhash)
             .map_err(|err| format!("sign failed: {err}"))?;
@@ -124,7 +140,10 @@ impl Minter {
         Ok((signature.to_string(), asset_id.to_string()))
     }
 
-    fn send_and_confirm(&self, transaction: &Transaction) -> ApiResult<solana_sdk::signature::Signature> {
+    fn send_and_confirm(
+        &self,
+        transaction: &Transaction,
+    ) -> ApiResult<solana_sdk::signature::Signature> {
         let signature = self
             .rpc
             .send_transaction(transaction)

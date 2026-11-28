@@ -1,8 +1,4 @@
-use crate::{
-    error::ApiError,
-    state::SharedState,
-    supabase::eq,
-};
+use crate::{error::ApiError, state::SharedState, supabase::eq};
 use axum::{
     extract::FromRequestParts,
     http::{header::AUTHORIZATION, request::Parts},
@@ -20,7 +16,10 @@ pub struct AdminUser(pub AuthUser);
 impl FromRequestParts<SharedState> for AuthUser {
     type Rejection = ApiError;
 
-    async fn from_request_parts(parts: &mut Parts, state: &SharedState) -> Result<Self, Self::Rejection> {
+    async fn from_request_parts(
+        parts: &mut Parts,
+        state: &SharedState,
+    ) -> Result<Self, Self::Rejection> {
         let header = parts
             .headers
             .get(AUTHORIZATION)
@@ -38,10 +37,7 @@ impl FromRequestParts<SharedState> for AuthUser {
 
         Ok(Self {
             id,
-            role: profile["role"]
-                .as_str()
-                .unwrap_or("user")
-                .to_string(),
+            role: profile["role"].as_str().unwrap_or("user").to_string(),
         })
     }
 }
@@ -49,7 +45,10 @@ impl FromRequestParts<SharedState> for AuthUser {
 impl FromRequestParts<SharedState> for AdminUser {
     type Rejection = ApiError;
 
-    async fn from_request_parts(parts: &mut Parts, state: &SharedState) -> Result<Self, Self::Rejection> {
+    async fn from_request_parts(
+        parts: &mut Parts,
+        state: &SharedState,
+    ) -> Result<Self, Self::Rejection> {
         let user = AuthUser::from_request_parts(parts, state).await?;
         if user.role != "admin" {
             return Err(ApiError::forbidden("admin role required"));

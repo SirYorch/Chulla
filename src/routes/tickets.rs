@@ -5,15 +5,15 @@ use crate::{
     supabase::{eq, first_row},
 };
 use axum::{
+    Json,
     body::Bytes,
     extract::{Path, State},
     http::HeaderMap,
-    Json,
 };
 use ed25519_dalek::{Signature, Signer, SigningKey, VerifyingKey};
 use hmac::{Hmac, Mac};
 use serde::{Deserialize, Serialize};
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 use sha2::Sha256;
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -80,10 +80,7 @@ pub async fn checkout(
 
     let existing = state
         .supabase
-        .query(
-            "payments",
-            &[eq("idempotency_key", &body.idempotency_key)],
-        )
+        .query("payments", &[eq("idempotency_key", &body.idempotency_key)])
         .await?;
     if let Some(payment) = existing.first() {
         return checkout_response(&state, payment).await;
@@ -102,10 +99,7 @@ pub async fn checkout(
     }
 
     let price_cents = event["price_cents"].as_i64().unwrap_or(0);
-    let currency = event["currency"]
-        .as_str()
-        .unwrap_or("USD")
-        .to_string();
+    let currency = event["currency"].as_str().unwrap_or("USD").to_string();
     let payment = state
         .supabase
         .insert(
@@ -281,7 +275,10 @@ async fn finalize_payment(
         if let Some(minter) = &state.minter {
             let event_id = ticket["event_id"].as_str().unwrap_or("");
             let event = first_row(
-                state.supabase.query("events", &[eq("id", event_id)]).await?,
+                state
+                    .supabase
+                    .query("events", &[eq("id", event_id)])
+                    .await?,
             )
             .await?;
             let (signature, asset_id) = minter
@@ -292,8 +289,13 @@ async fn finalize_payment(
                 )
                 .await?;
             ticket_patch["asset_id"] = json!(asset_id);
-            ticket_patch["merkle_tree"] =
-                json!(state.config.solana.as_ref().map(|config| config.merkle_tree.clone()));
+            ticket_patch["merkle_tree"] = json!(
+                state
+                    .config
+                    .solana
+                    .as_ref()
+                    .map(|config| config.merkle_tree.clone())
+            );
             mint_signature = Some(signature);
         }
 
@@ -347,10 +349,7 @@ pub async fn get_ticket(
     user: AuthUser,
     Path(id): Path<String>,
 ) -> ApiResult<Json<Value>> {
-    let ticket = first_row(
-        state.supabase.query("tickets", &[eq("id", &id)]).await?,
-    )
-    .await?;
+    let ticket = first_row(state.supabase.query("tickets", &[eq("id", &id)]).await?).await?;
     if ticket["owner_id"].as_str() != Some(&user.id) && user.role != "admin" {
         return Err(ApiError::forbidden("ticket belongs to another user"));
     }
@@ -367,10 +366,7 @@ pub async fn sign_qr(
         return Err(ApiError::bad_request("timestamp outside accepted window"));
     }
 
-    let ticket = first_row(
-        state.supabase.query("tickets", &[eq("id", &id)]).await?,
-    )
-    .await?;
+    let ticket = first_row(state.supabase.query("tickets", &[eq("id", &id)]).await?).await?;
     if ticket["owner_id"].as_str() != Some(&user.id) {
         return Err(ApiError::forbidden("ticket belongs to another user"));
     }
@@ -427,7 +423,10 @@ pub async fn checkin(
     if ticket["state"].as_str() != Some("valid") {
         return Err(ApiError::conflict("ticket already used or cancelled"));
     }
-    if ticket["qr_nonce"].as_i64().is_some_and(|last| payload.n <= last as u64) {
+    if ticket["qr_nonce"]
+        .as_i64()
+        .is_some_and(|last| payload.n <= last as u64)
+    {
         return Err(ApiError::conflict("qr nonce already used"));
     }
 

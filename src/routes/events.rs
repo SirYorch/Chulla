@@ -5,11 +5,11 @@ use crate::{
     supabase::{eq, first_row},
 };
 use axum::{
-    extract::{Path, State},
     Json,
+    extract::{Path, State},
 };
 use serde::{Deserialize, Serialize};
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 
 #[derive(Deserialize)]
 pub struct CreateEvent {
@@ -52,8 +52,13 @@ pub async fn create(
     AdminUser(user): AdminUser,
     Json(body): Json<CreateEvent>,
 ) -> ApiResult<Json<Value>> {
-    if body.name.trim().is_empty() || body.venue.trim().is_empty() || body.timezone.trim().is_empty() {
-        return Err(ApiError::bad_request("name, venue and timezone are required"));
+    if body.name.trim().is_empty()
+        || body.venue.trim().is_empty()
+        || body.timezone.trim().is_empty()
+    {
+        return Err(ApiError::bad_request(
+            "name, venue and timezone are required",
+        ));
     }
     if body.capacity <= 0 {
         return Err(ApiError::bad_request("capacity must be positive"));
@@ -118,7 +123,10 @@ pub async fn update(
         return Err(ApiError::bad_request("no fields to update"));
     }
 
-    let rows = state.supabase.update("events", &[eq("id", &id)], &patch).await?;
+    let rows = state
+        .supabase
+        .update("events", &[eq("id", &id)], &patch)
+        .await?;
     let updated = first_row(rows).await?;
     Ok(Json(updated))
 }
@@ -152,7 +160,9 @@ pub async fn cancel(
 
 fn ensure_organizer(event: &Value, user_id: &str) -> ApiResult<()> {
     if event["organizer_id"].as_str() != Some(user_id) {
-        return Err(ApiError::forbidden("only the event organizer can modify it"));
+        return Err(ApiError::forbidden(
+            "only the event organizer can modify it",
+        ));
     }
     Ok(())
 }

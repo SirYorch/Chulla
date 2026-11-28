@@ -1,7 +1,7 @@
 use crate::state::SharedState;
 use axum::{
-    routing::{get, post},
     Router,
+    routing::{get, post},
 };
 
 pub mod events;
@@ -10,10 +10,7 @@ pub mod tickets;
 pub fn router() -> Router<SharedState> {
     Router::new()
         .route("/health", get(health))
-        .route(
-            "/api/v1/events",
-            get(events::list).post(events::create),
-        )
+        .route("/api/v1/events", get(events::list).post(events::create))
         .route(
             "/api/v1/events/{id}",
             get(events::get)

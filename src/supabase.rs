@@ -1,8 +1,8 @@
 use crate::error::{ApiError, ApiResult};
 use reqwest::{Client, Method};
-use serde::de::DeserializeOwned;
 use serde::Deserialize;
-use serde_json::{json, Value};
+use serde::de::DeserializeOwned;
+use serde_json::{Value, json};
 
 #[derive(Clone)]
 pub struct Supabase {
