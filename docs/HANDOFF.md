@@ -7,7 +7,7 @@ _Actualizado: 2026-11-28_
 - Migraciones aplicadas, implementación completa en código y verificación local en verde; queda pendiente probar Helius/devnet con API key real.
 
 ## Estado actual
-- Commit previo: `ef227cb` (`fix: preallocate Merkle tree and enable real cNFT minting`). Los cambios de esta iteración están sin commitear.
+- Commit actual: `1954bd9` (`feat: add soulbound cNFTs, DAS verification and offline scanner`). Commit previo: `ef227cb` (`fix: preallocate Merkle tree and enable real cNFT minting`).
 - Migraciones aplicadas al proyecto remoto vía pooler:
   - `0001_initial_schema.sql`
   - `0002_demo_hardening.sql`
@@ -58,7 +58,7 @@ _Actualizado: 2026-11-28_
 - Conviene confirmar los nombres de campo de la respuesta `getAsset` (`compression.asset_data_hash`, `flags`, `leaf_id`) contra Helius real.
 - El PWA no se abrió en un navegador real; la verificación fue HTTP estático y compilación del bundle de archivos.
 - `tasks/PENDING.md` refleja ítems completados; `/tasks` está gitignored.
-- No hacer commit sin que el usuario lo pida; no stagear `.env`, `Cargo.lock`, `/target`, `/tasks`, `/.opencode` ni `AGENTS.md`.
+- Commit `1954bd9` creado a pedido del usuario; no se hizo push. No hacer commits futuros sin solicitud explícita; no stagear `.env`, `Cargo.lock`, `/target`, `/tasks`, `/.opencode` ni `AGENTS.md`.
 
 ## Para continuar
 - Modo mock: `CHULLA_MOCK_PAYMENTS=true`, `DAS_MODE=mock`, `DAS_STRICT=false`, `CHULLA_SOULBOUND=false`, sin variables Solana; `cargo run`.
