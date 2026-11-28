@@ -31,6 +31,7 @@ impl Supabase {
         }
     }
 
+    #[allow(clippy::too_many_arguments)]
     async fn send<T: DeserializeOwned>(
         &self,
         method: Method,
@@ -123,6 +124,21 @@ impl Supabase {
             Some(body.clone()),
             params,
             true,
+        )
+        .await
+    }
+
+    pub async fn rpc(&self, name: &str, body: &Value) -> ApiResult<Value> {
+        let url = format!("{}/rest/v1/rpc/{name}", self.url);
+        let token = self.service_key.clone();
+        self.send(
+            Method::POST,
+            url,
+            &token,
+            &token,
+            Some(body.clone()),
+            &[],
+            false,
         )
         .await
     }

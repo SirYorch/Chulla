@@ -1,5 +1,6 @@
 use crate::{
     config::SolanaConfig,
+    das::AssetProofData,
     error::{ApiError, ApiResult},
 };
 use borsh::BorshDeserialize;
@@ -8,8 +9,12 @@ use mpl_account_compression::state::{
 };
 use mpl_bubblegum::{
     accounts::TreeConfig,
-    instructions::{CreateTreeConfigV2Builder, MintV2Builder},
+    instructions::{CreateTreeConfigV2Builder, MintV2Builder, SetNonTransferableV2Builder},
     types::{MetadataArgsV2, TokenStandard},
+};
+use mpl_core::{
+    instructions::CreateCollectionV2Builder,
+    types::{BubblegumV2, PermanentFreezeDelegate, Plugin, PluginAuthority, PluginAuthorityPair},
 };
 use serde::Serialize;
 use solana_client::rpc_client::RpcClient;
@@ -24,10 +29,7 @@ use solana_sdk::{
     signer::Signer,
     transaction::Transaction,
 };
-use std::{
-    str::FromStr,
-    time::{SystemTime, UNIX_EPOCH},
-};
+use std::str::FromStr;
 
 pub struct Minter {
     rpc: RpcClient,
@@ -36,6 +38,7 @@ pub struct Minter {
     merkle_tree: LegacyPubkey,
     tree_config: LegacyPubkey,
     metadata_base_uri: String,
+    core_collection: Option<LegacyPubkey>,
 }
 
 impl Minter {
@@ -45,6 +48,11 @@ impl Minter {
         let fee_payer_legacy = legacy_pubkey(&fee_payer.pubkey().to_string())?;
         let merkle_tree = legacy_pubkey(&config.merkle_tree)?;
         let tree_config = legacy_pubkey(&config.tree_config)?;
+        let core_collection = config
+            .core_collection
+            .as_deref()
+            .map(legacy_pubkey)
+            .transpose()?;
 
         Ok(Self {
             rpc: RpcClient::new(config.rpc_url.clone()),
@@ -53,6 +61,7 @@ impl Minter {
             merkle_tree,
             tree_config,
             metadata_base_uri: config.metadata_base_uri.clone(),
+            core_collection,
         })
     }
 
@@ -122,19 +131,56 @@ impl Minter {
         Ok((tree.pubkey().to_string(), tree_config.to_string()))
     }
 
+    pub fn create_collection(&self) -> Result<String, String> {
+        let collection = Keypair::new();
+        let collection_key = legacy_pubkey(&collection.pubkey().to_string())?;
+        let plugins = vec![
+            PluginAuthorityPair {
+                plugin: Plugin::BubblegumV2(BubblegumV2 {}),
+                authority: Some(PluginAuthority::UpdateAuthority),
+            },
+            PluginAuthorityPair {
+                plugin: Plugin::PermanentFreezeDelegate(PermanentFreezeDelegate { frozen: false }),
+                authority: Some(PluginAuthority::Address {
+                    address: self.fee_payer_legacy,
+                }),
+            },
+        ];
+        let legacy_ix = CreateCollectionV2Builder::new()
+            .collection(collection_key)
+            .update_authority(Some(self.fee_payer_legacy))
+            .payer(self.fee_payer_legacy)
+            .name(String::from("Chulla Tickets"))
+            .uri(String::from("https://example.com/chulla/collection.json"))
+            .plugins(plugins)
+            .instruction();
+
+        let payer_pubkey = self.fee_payer.pubkey();
+        let blockhash = self
+            .rpc
+            .get_latest_blockhash()
+            .map_err(|err| format!("blockhash failed: {err}"))?;
+        let mut transaction =
+            Transaction::new_with_payer(&[convert_instruction(legacy_ix)], Some(&payer_pubkey));
+        transaction
+            .try_partial_sign(&[&self.fee_payer, &collection], blockhash)
+            .map_err(|err| format!("sign failed: {err}"))?;
+        self.send_and_confirm(&transaction)
+            .map_err(|err| format!("create collection failed: {}", err.message))?;
+
+        Ok(collection.pubkey().to_string())
+    }
+
     pub async fn mint_ticket(
         &self,
         ticket_number: &str,
         owner_wallet: &str,
         event_name: &str,
+        mint_nonce: u64,
     ) -> ApiResult<(String, String)> {
         let owner = legacy_pubkey(owner_wallet)
             .map_err(|err| ApiError::bad_request(format!("invalid owner wallet: {err}")))?;
-        let nonce = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .map_err(|err| ApiError::internal(format!("system clock error: {err}")))?
-            .as_nanos() as u64;
-        let asset_id = mpl_bubblegum::utils::get_asset_id(&self.merkle_tree, nonce);
+        let asset_id = mpl_bubblegum::utils::get_asset_id(&self.merkle_tree, mint_nonce);
 
         let metadata = MetadataArgsV2 {
             name: truncate_utf8(&format!("Chulla #{} - {}", ticket_number, event_name), 32),
@@ -149,18 +195,24 @@ impl Minter {
             is_mutable: false,
             token_standard: Some(TokenStandard::NonFungible),
             creators: Vec::new(),
-            collection: None,
+            collection: self.core_collection,
         };
 
-        let legacy_ix = MintV2Builder::new()
+        let mut builder = MintV2Builder::new();
+        builder
             .tree_config(self.tree_config)
             .payer(self.fee_payer_legacy)
             .tree_creator_or_delegate(Some(self.fee_payer_legacy))
             .leaf_owner(owner)
             .leaf_delegate(Some(owner))
             .merkle_tree(self.merkle_tree)
-            .metadata(metadata)
-            .instruction();
+            .metadata(metadata);
+        if self.core_collection.is_some() {
+            builder
+                .core_collection(self.core_collection)
+                .collection_authority(Some(self.fee_payer_legacy));
+        }
+        let legacy_ix = builder.instruction();
 
         let payer_pubkey = self.fee_payer.pubkey();
         let blockhash = self
@@ -175,6 +227,63 @@ impl Minter {
 
         let signature = self.send_and_confirm(&transaction)?;
         Ok((signature.to_string(), asset_id.to_string()))
+    }
+
+    pub fn set_non_transferable(
+        &self,
+        owner_wallet: &str,
+        proof: AssetProofData,
+    ) -> ApiResult<String> {
+        let collection = self
+            .core_collection
+            .ok_or_else(|| ApiError::bad_request("CHULLA_CORE_COLLECTION is not configured"))?;
+        let owner = legacy_pubkey(owner_wallet)
+            .map_err(|err| ApiError::bad_request(format!("invalid owner wallet: {err}")))?;
+        if proof.owner != owner.to_string() {
+            return Err(ApiError::bad_request(
+                "DAS proof owner does not match ticket owner",
+            ));
+        }
+        if proof.tree != self.merkle_tree.to_string() {
+            return Err(ApiError::bad_request(
+                "DAS proof tree does not match configured tree",
+            ));
+        }
+        let mut builder = SetNonTransferableV2Builder::new();
+        builder
+            .tree_config(self.tree_config)
+            .payer(self.fee_payer_legacy)
+            .authority(Some(self.fee_payer_legacy))
+            .leaf_owner(owner)
+            .leaf_delegate(Some(owner))
+            .merkle_tree(self.merkle_tree)
+            .core_collection(collection)
+            .root(proof.root)
+            .data_hash(proof.data_hash)
+            .creator_hash(proof.creator_hash)
+            .nonce(proof.nonce)
+            .index(proof.index);
+        if let Some(hash) = proof.asset_data_hash {
+            builder.asset_data_hash(hash);
+        }
+        if let Some(flags) = proof.flags {
+            builder.flags(flags);
+        }
+
+        let legacy_ix = builder.instruction();
+        let payer_pubkey = self.fee_payer.pubkey();
+        let blockhash = self
+            .rpc
+            .get_latest_blockhash()
+            .map_err(|err| ApiError::internal(format!("solana blockhash failed: {err}")))?;
+        let mut transaction =
+            Transaction::new_with_payer(&[convert_instruction(legacy_ix)], Some(&payer_pubkey));
+        transaction
+            .try_partial_sign(&[&self.fee_payer], blockhash)
+            .map_err(|err| ApiError::internal(format!("solana sign failed: {err}")))?;
+
+        let signature = self.send_and_confirm(&transaction)?;
+        Ok(signature.to_string())
     }
 
     fn send_and_confirm(

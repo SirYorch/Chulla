@@ -1,0 +1,45 @@
+<!doctype html>
+<html lang="es">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#111827">
+  <title>Chulla Scanner</title>
+  <link rel="manifest" href="./manifest.webmanifest">
+  <style>
+    body { font-family: system-ui, sans-serif; margin: 0; padding: 1rem; background: #111827; color: #f9fafb; }
+    h1 { font-size: 1.4rem; }
+    label { display: block; margin-top: .8rem; font-size: .9rem; }
+    input, textarea, button { width: 100%; box-sizing: border-box; padding: .65rem; margin-top: .25rem; border-radius: .4rem; border: 1px solid #374151; background: #1f2937; color: #f9fafb; }
+    button { background: #2563eb; border-color: #2563eb; cursor: pointer; margin-top: 1rem; }
+    button.secondary { background: #374151; border-color: #4b5563; }
+    .card { background: #1f2937; border: 1px solid #374151; border-radius: .6rem; padding: 1rem; margin-bottom: 1rem; }
+    #status, #result { white-space: pre-wrap; margin-top: .8rem; font-size: .9rem; color: #d1d5db; }
+    video { width: 100%; margin-top: .8rem; border-radius: .4rem; }
+  </style>
+</head>
+<body>
+  <h1>Chulla Scanner</h1>
+  <div class="card">
+    <label>Admin access token
+      <input id="token" type="password" autocomplete="off" placeholder="Bearer JWT">
+    </label>
+    <label>Event ID
+      <input id="eventId" type="text" placeholder="uuid del evento">
+    </label>
+    <button id="prepareButton">Preparar dispositivo y descargar snapshot</button>
+    <div id="status"></div>
+  </div>
+  <div class="card">
+    <label>QR manual
+      <textarea id="qrInput" rows="3" placeholder="chulla:v2:..."></textarea>
+    </label>
+    <button id="checkButton">Validar QR</button>
+    <button id="cameraButton" class="secondary">Iniciar cámara</button>
+    <video id="video" playsinline hidden></video>
+    <div id="result"></div>
+  </div>
+  <button id="syncButton" class="secondary">Sincronizar check-ins pendientes</button>
+  <script src="./app.js"></script>
+</body>
+</html>

@@ -23,6 +23,9 @@ pub fn router() -> Router<SharedState> {
         .route("/api/v1/tickets/{id}/qr", post(tickets::sign_qr))
         .route("/api/v1/qr/public-key", get(tickets::qr_public_key))
         .route("/api/v1/checkin", post(tickets::checkin))
+        .route("/api/v1/checkin/snapshot", get(tickets::checkin_snapshot))
+        .route("/api/v1/checkin/offline", post(tickets::offline_checkin))
+        .route("/api/v1/scanner/devices", post(tickets::register_scanner))
         .route("/api/v1/webhooks/payments", post(tickets::payment_webhook))
 }
 

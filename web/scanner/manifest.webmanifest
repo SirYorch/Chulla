@@ -1,0 +1,11 @@
+{
+  "name": "Chulla Scanner",
+  "short_name": "Chulla",
+  "description": "Escáner offline de tickets Chulla",
+  "start_url": "./",
+  "scope": "./",
+  "display": "standalone",
+  "background_color": "#111827",
+  "theme_color": "#111827",
+  "icons": []
+}

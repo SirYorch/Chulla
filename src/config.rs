@@ -7,6 +7,7 @@ pub struct SolanaConfig {
     pub merkle_tree: String,
     pub tree_config: String,
     pub metadata_base_uri: String,
+    pub core_collection: Option<String>,
 }
 
 #[derive(Clone)]
@@ -19,16 +20,33 @@ pub struct Config {
     pub payment_webhook_secret: String,
     pub mock_payments: bool,
     pub solana: Option<SolanaConfig>,
+    pub das_mode: String,
+    pub das_url: Option<String>,
+    pub helius_api_key: Option<String>,
+    pub das_strict: bool,
+    pub das_max_depth: u32,
+    pub soulbound: bool,
+    pub offline_qr_ttl_secs: i64,
 }
 
 impl Config {
     pub fn from_env() -> Result<Self, String> {
         let required = |name: &str| env::var(name).map_err(|_| format!("missing env var {name}"));
+        let optional = |name: &str| env::var(name).ok().filter(|value| !value.is_empty());
+        let flag = |name: &str| {
+            env::var(name)
+                .map(|value| value == "true" || value == "1")
+                .unwrap_or(false)
+        };
+        let number = |name: &str, default: i64| {
+            env::var(name)
+                .ok()
+                .and_then(|value| value.parse::<i64>().ok())
+                .unwrap_or(default)
+        };
 
         let bind_addr = env::var("BIND_ADDR").unwrap_or_else(|_| "0.0.0.0:3000".to_string());
-        let mock_payments = env::var("CHULLA_MOCK_PAYMENTS")
-            .map(|v| v == "true" || v == "1")
-            .unwrap_or(false);
+        let mock_payments = flag("CHULLA_MOCK_PAYMENTS");
 
         let solana = match (
             env::var("SOLANA_RPC_URL"),
@@ -44,6 +62,7 @@ impl Config {
                     tree_config,
                     metadata_base_uri: env::var("CHULLA_METADATA_BASE_URI")
                         .unwrap_or_else(|_| "https://example.com/tickets".to_string()),
+                    core_collection: optional("CHULLA_CORE_COLLECTION"),
                 })
             }
             _ => None,
@@ -58,6 +77,13 @@ impl Config {
             payment_webhook_secret: required("CHULLA_PAYMENT_WEBHOOK_SECRET")?,
             mock_payments,
             solana,
+            das_mode: env::var("DAS_MODE").unwrap_or_else(|_| "mock".to_string()),
+            das_url: optional("DAS_URL"),
+            helius_api_key: optional("HELIUS_API_KEY"),
+            das_strict: flag("DAS_STRICT"),
+            das_max_depth: number("DAS_MAX_DEPTH", 20) as u32,
+            soulbound: flag("CHULLA_SOULBOUND"),
+            offline_qr_ttl_secs: number("CHULLA_OFFLINE_QR_TTL_SECS", 86400),
         })
     }
 }

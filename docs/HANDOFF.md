@@ -3,58 +3,65 @@
 _Actualizado: 2026-11-28_
 
 ## Objetivo
-- Backend online para venta de boletos como cNFT con Supabase + Axum, sin reventa, con modo offline diferido.
-- Dejar la migración aplicada y el flujo online validado en modo mock con datos de prueba.
+- Backend para venta de boletos como cNFT con Supabase + Axum, sin reventa on-chain y con check-in offline diferido.
+- Migraciones aplicadas, implementación completa en código y verificación local en verde; queda pendiente probar Helius/devnet con API key real.
 
 ## Estado actual
-- Último commit previo: `cc2bcf2` con API Axum, cliente Supabase, minter Bubblegum V2, migración SQL, README y handoff inicial.
-- Migración `supabase/migrations/0001_initial_schema.sql` aplicada al proyecto remoto vía pooler IPv4; las tablas responden `200` por REST con service key.
-- E2E mock completado: checkout, webhook HMAC, QR Ed25519, check-in y anti-replay.
-- E2E real completado en validador local: checkout `200`, webhook `200`, ticket `437911f0-6052-4fa6-b106-65e42527972a` en estado `valid`, `asset_id=DuvmPyXtKLwnye3vzwfx1oTDXfgfqFkaBsZBbtih2VbW`, firma `4ZbTHiokhSn1U16RG8hZ8mS5io56KVtJ4vUvePLeZbkiQJC5t6DG1UkGVAKtqeHXSGVhyiWnSqWhXKbazVet1e9r`.
-- `README.md`, `docs/HANDOFF.md` y `AGENTS.md` documentan setup, endpoints, flujo mock y flujo real; los cambios Rust se commitean junto con este handoff.
+- Commit previo: `ef227cb` (`fix: preallocate Merkle tree and enable real cNFT minting`). Los cambios de esta iteración están sin commitear.
+- Migraciones aplicadas al proyecto remoto vía pooler:
+  - `0001_initial_schema.sql`
+  - `0002_demo_hardening.sql`
+  - `0003_claim_ticket_optional_device.sql`
+- `issue_ticket` usa `SELECT ... FOR UPDATE` sobre `events` para capacidad atómica; `claim_ticket` usa `FOR UPDATE` sobre `tickets` para anti-replay concurrente y permite `p_device_id = null` en check-in online.
+- `tickets` ahora guarda `mint_nonce`, `mint_tx_signature` y `asset_id_source`; el `asset_id` Bubblegum se deriva del nonce persistente, no de `SystemTime`.
+- `src/das.rs` implementa `DAS_MODE=mock|helius`, `DAS_STRICT`, `getAsset`, `getAssetProof` y validación de owner/tree/leaf/burnt/proof.
+- `src/solana.rs` crea colección MPL Core con `BubblegumV2` + `PermanentFreezeDelegate` y llama `set_non_transferable_v2` cuando `CHULLA_SOULBOUND=true`.
+- QR v2 con `exp` para offline; QR v1 de 60 s sigue compatible. Snapshot firmado `chulla-snapshot:v1:...`.
+- `web/scanner/` es la PWA servida en `/scanner/`: descarga snapshot, verifica firmas con la clave pública, guarda pendientes/nonces en `localStorage` y sincroniza con firma Ed25519 del dispositivo.
+- Nuevos endpoints registrados en `src/routes/mod.rs`: `/api/v1/checkin/snapshot`, `/api/v1/checkin/offline`, `/api/v1/scanner/devices`.
+- `README.md` y `AGENTS.md` actualizados con configuración, migraciones, flags, endpoints y trampas.
 
 ## Decisiones
-- cNFT (Bubblegum V2) en vez de Token-2022 — soporte de árbol y metadata para boletos.
-- Online primero, offline después — reducir alcance inicial.
+- cNFT (Bubblegum V2) — soporte de árbol, metadata y congelación vía MPL Core.
 - Supabase Auth + RLS + service role — el backend no guarda contraseñas.
 - Pagos simulados primero — `CHULLA_MOCK_PAYMENTS=true` permite probar sin proveedor real.
-- Pooler IPv4 para migraciones — el host directo del DB solo resolvía IPv6 y daba `Network is unreachable`.
-- `npx --yes supabase@3.4.0` — el install global con npm falló por `EACCES`.
-- Validador local con `--clone-upgradeable-program` — clonar solo cuentas deja `Program is not cached`; `MintV2` además necesita MPL Core.
-- `--create-tree` precrea la cuenta Merkle — calcula tamaño con header + árbol + canopy, paga rent y firma con el keypair del tree.
-- Metadata name limitado a 32 bytes — Bubblegum devuelve `MetadataNameTooLong` si se excede.
-- Confirmación con commitment `confirmed` — `confirm_transaction` devolvía `false` aunque la tx estuviera confirmada.
+- Pooler IPv4 para migraciones; CLI con `npx --yes supabase@3.4.0` porque el install global daba `EACCES`.
+- Validador local con `--clone-upgradeable-program` para Bubblegum, Account Compression, Noop y MPL Core.
+- DAS con flag: mock por defecto para desarrollo; Helius cuando hay API key y se quiere verdad on-chain.
+- Soulbound solo en modo Helius: `set_non_transferable_v2` necesita proof real.
+- Offline con backend + PWA: el dispositivo valida localmente, pero Supabase sigue siendo la autoridad final.
 
 ## Cambios y verificación
-- `src/main.rs:19`, `src/main.rs:34` — flags `--generate-keys` y `--create-tree`.
-- `src/routes/mod.rs:10` — router con eventos, tickets, QR, check-in y webhook.
-- `src/routes/tickets.rs:54`, `src/routes/tickets.rs:186`, `src/routes/tickets.rs:359`, `src/routes/tickets.rs:403` — checkout, webhook, QR y check-in.
-- `src/supabase.rs:130` — `insert_many` pide `return=representation` para evitar respuesta vacía.
-- `src/routes/tickets.rs:313` — auditoría mock registra `issue`, no `mint`.
-- `src/solana.rs:59` — `--create-tree` crea/fondea la cuenta Merkle, calcula canopy y firma con fee payer + tree keypair.
-- `src/solana.rs:140`, `src/solana.rs:239` — nombre del cNFT truncado a 32 bytes con límites UTF-8.
-- `src/solana.rs:190` — confirmación por polling con commitment `confirmed` y revisión del estado real.
-- `src/solana.rs:223` — serialización manual de `SystemInstruction::CreateAccount` porque `solana-sdk 5` no expone `system_instruction`.
-- `Cargo.toml` — nuevas dependencias `bincode`, `borsh`, `mpl-account-compression` y `solana-commitment-config`.
-- `supabase/migrations/0001_initial_schema.sql:16` — tablas, enums, índices, triggers y RLS.
-- `supabase db push --remote="$SUPABASE_DB_URL_POOLER" --dry-run` listó `0001_initial_schema.sql`; sin `--dry-run` la aplicó.
-- REST: `events`, `profiles`, `payments`, `tickets`, `audit_logs`, `scanner_devices` → `200`.
-- E2E mock: `checkout` `200`, webhook firma inválida `401` / válida `200`, `sign_qr` `200`, `checkin` `200`, replay `409`.
-- E2E real: `checkout` `200`, webhook `200`, mint Bubblegum V2 confirmado; `state=valid`, `asset_id` y `merkle_tree` persistidos, auditoría con acción `mint` y firma.
-- `README.md` documenta configuración, migración, modo mock, validador local con cuatro programas clonados, mint real y tabla de endpoints.
-- `cargo fmt --check`: OK. `cargo check`: OK. `cargo test`: 3/3 en verde.
-- `cargo clippy`: termina con 1 warning `too_many_arguments` en `src/supabase.rs:34`.
-- Secretos reales quedan solo en `.env` (ignorado); no se registraron llaves ni tokens.
+- `Cargo.toml`: nuevas dependencias `mpl-core`, `tower-http`.
+- `src/config.rs:23` — `DAS_MODE`, `DAS_URL`, `HELIUS_API_KEY`, `DAS_STRICT`, `DAS_MAX_DEPTH`, `CHULLA_SOULBOUND`, `CHULLA_OFFLINE_QR_TTL_SECS`, `core_collection`.
+- `src/main.rs:56`, `src/main.rs:105` — flag `--create-collection`, `DasClient` en `AppState`, `ServeDir` en `/scanner/`.
+- `src/supabase.rs:34`, `src/supabase.rs:131` — `#[allow(clippy::too_many_arguments)]` en `send` y helper `rpc`.
+- `src/routes/tickets.rs:102`, `src/routes/tickets.rs:257` — checkout atómico y finalización de pago con `mint_nonce`.
+- `src/routes/tickets.rs:379`, `src/routes/tickets.rs:430`, `src/routes/tickets.rs:477`, `src/routes/tickets.rs:565` — QR v2, snapshot, registro de dispositivos y check-in offline.
+- `src/routes/tickets.rs:662`, `src/routes/tickets.rs:709` — verificación de firma del dispositivo y parser QR v1/v2.
+- `src/routes/mod.rs:26` — nuevas rutas de snapshot, offline y dispositivos.
+- `src/das.rs:96`, `src/das.rs:127` — verificación mock/Helius y obtención de proof.
+- `src/solana.rs:134`, `src/solana.rs:174`, `src/solana.rs:232` — colección soulbound, mint por `mint_nonce` y `set_non_transferable`.
+- `supabase/migrations/0002_demo_hardening.sql`, `supabase/migrations/0003_claim_ticket_optional_device.sql` — RPC atómicas y auditoría offline.
+- Tests: 11/11 en verde (`das`, QR v1/v2, expiración, firma de dispositivo, snapshot y tampering).
+- `cargo fmt --check`: OK.
+- `cargo clippy`: OK, sin warnings.
+- `cargo check`: OK.
+- `cargo test`: 11 passed; 0 failed.
+- `cargo run` en modo mock con timeout: OK.
+- Smoke test con binario ya compilado: `/scanner/` → `200`, `/api/v1/qr/public-key` → `200`.
+- `supabase db push --remote="$SUPABASE_DB_URL_POOLER" --yes`: `Finished supabase db push.`
 
 ## Pendiente / bloqueos
-- Resolver el warning de clippy `too_many_arguments` en `src/supabase.rs:34` si se quiere lint limpio.
-- El tree operativo vive en el ledger temporal `/tmp/opencode/chulla-validator-mint`; reiniciar con `--reset` obliga a recrearlo.
-- Offline, DAS/indexer, pagos reales e intransferibilidad on-chain (MPL Core freeze) siguen en `tasks/PENDING.md` (ignorado por git).
-- CLI global no instalable por permisos; usar `npx --yes supabase@3.4.0`.
+- No se corrió E2E completo de los nuevos endpoints con token admin real: hacen falta credenciales/JWT válido para `/checkin/snapshot` y `/scanner/devices`.
+- No se probó Helius real ni soulbound en devnet; hace falta `HELIUS_API_KEY` y un tree/colección desplegados.
+- Conviene confirmar los nombres de campo de la respuesta `getAsset` (`compression.asset_data_hash`, `flags`, `leaf_id`) contra Helius real.
+- El PWA no se abrió en un navegador real; la verificación fue HTTP estático y compilación del bundle de archivos.
+- `tasks/PENDING.md` refleja ítems completados; `/tasks` está gitignored.
+- No hacer commit sin que el usuario lo pida; no stagear `.env`, `Cargo.lock`, `/target`, `/tasks`, `/.opencode` ni `AGENTS.md`.
 
 ## Para continuar
-- Partir de `.env.example`: `SUPABASE_URL` debe ser HTTPS; el DSN/pooler solo en `SUPABASE_DB_URL_POOLER` para el CLI.
-- Modo mock: `CHULLA_MOCK_PAYMENTS=true` y sin variables Solana; arrancar con `cargo run`.
-- Mint real local: usar el comando `solana-test-validator` del README y exportar `SOLANA_RPC_URL`, `CHULLA_MERKLE_TREE=FRRjdMR84CbRvVATsxByGBoJcfDmTBRGPMhQkoCg1c2a`, `CHULLA_TREE_CONFIG=5Q2GWwUNHwre1XeWRkf97nrsTuxXTPYb5hwEmxSuWhJh` y `CHULLA_MOCK_PAYMENTS=false`.
-- Verificación rápida: `cargo check && cargo test`; `curl /health` y `curl /api/v1/qr/public-key`.
-- Quedaron datos de prueba en Supabase (usuarios, evento y tickets mock/reales); no se borraron.
+- Modo mock: `CHULLA_MOCK_PAYMENTS=true`, `DAS_MODE=mock`, `DAS_STRICT=false`, `CHULLA_SOULBOUND=false`, sin variables Solana; `cargo run`.
+- E2E offline sugerido: login admin → `POST /scanner/devices` con pubkey Ed25519 → `GET /checkin/snapshot?event_id=...` → abrir `/scanner/` → validar QR → `POST /checkin/offline` → confirmar replay `409`.
+- E2E soulbound sugerido: crear tree y colección, configurar Helius y `CHULLA_SOULBOUND=true`, pagar checkout, verificar asset con `getAsset`, intentar transferencia y comprobar que falla.
+- Secretos reales quedan solo en `.env` (ignorado); no se imprimieron llaves ni tokens en esta sesión.
