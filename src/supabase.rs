@@ -82,6 +82,27 @@ impl Supabase {
         Ok(user.id)
     }
 
+    /// Llama a `/auth/v1/{path}` con la anon key (signup, token, etc.).
+    pub async fn auth_request(
+        &self,
+        path: &str,
+        params: &[(&str, String)],
+        body: &Value,
+    ) -> ApiResult<Value> {
+        let url = format!("{}/auth/v1/{path}", self.url);
+        let anon = self.anon_key.clone();
+        self.send(
+            Method::POST,
+            url,
+            &anon,
+            &anon,
+            Some(body.clone()),
+            params,
+            false,
+        )
+        .await
+    }
+
     pub async fn query(&self, table: &str, params: &[(&str, String)]) -> ApiResult<Vec<Value>> {
         let url = format!("{}/rest/v1/{table}", self.url);
         let token = self.service_key.clone();
@@ -141,6 +162,39 @@ impl Supabase {
             false,
         )
         .await
+    }
+
+    /// Sube un objeto al bucket de Storage (sobrescribe si existe).
+    pub async fn upload_object(
+        &self,
+        bucket: &str,
+        path: &str,
+        content_type: &str,
+        bytes: Vec<u8>,
+    ) -> ApiResult<()> {
+        let url = format!("{}/storage/v1/object/{bucket}/{path}", self.url);
+        let response = self
+            .client
+            .post(url)
+            .header("apikey", &self.service_key)
+            .bearer_auth(&self.service_key)
+            .header("Content-Type", content_type)
+            .header("x-upsert", "true")
+            .body(bytes)
+            .send()
+            .await
+            .map_err(|err| ApiError::internal(format!("storage request failed: {err}")))?;
+        let status = response.status();
+        if status.is_success() {
+            return Ok(());
+        }
+        let text = response.text().await.unwrap_or_default();
+        Err(ApiError::upstream(status, text))
+    }
+
+    /// URL pública de un objeto de un bucket público.
+    pub fn public_object_url(&self, bucket: &str, path: &str) -> String {
+        format!("{}/storage/v1/object/public/{bucket}/{path}", self.url)
     }
 
     pub async fn insert_many(&self, table: &str, rows: &[Value]) -> ApiResult<()> {

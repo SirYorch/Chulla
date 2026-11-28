@@ -7,14 +7,33 @@ mod solana;
 mod state;
 mod supabase;
 
-use axum::Router;
+use axum::{Router, http::HeaderValue};
 use config::Config;
 use ed25519_dalek::SigningKey;
 use solana::Minter;
 use solana_sdk::{signature::Keypair, signer::Signer};
 use state::{AppState, SharedState};
 use std::sync::Arc;
-use tower_http::services::ServeDir;
+use tower_http::{
+    cors::{AllowOrigin, Any, CorsLayer},
+    services::ServeDir,
+};
+
+/// CORS solo si hay orígenes configurados. `*` permite cualquier origen (desarrollo).
+fn cors_layer(origins: &[String]) -> Option<CorsLayer> {
+    if origins.is_empty() {
+        return None;
+    }
+    let layer = CorsLayer::new().allow_methods(Any).allow_headers(Any);
+    if origins.iter().any(|origin| origin == "*") {
+        return Some(layer.allow_origin(AllowOrigin::any()));
+    }
+    let values: Vec<HeaderValue> = origins
+        .iter()
+        .filter_map(|origin| origin.parse().ok())
+        .collect();
+    Some(layer.allow_origin(AllowOrigin::list(values)))
+}
 
 #[tokio::main]
 async fn main() -> Result<(), String> {
@@ -73,6 +92,7 @@ async fn main() -> Result<(), String> {
 
     let config = Config::from_env()?;
     let bind_addr = config.bind_addr.clone();
+    let cors_origins = config.cors_origins.clone();
 
     let key_bytes = bs58::decode(&config.qr_signing_key)
         .into_vec()
@@ -101,10 +121,13 @@ async fn main() -> Result<(), String> {
         das,
     });
 
-    let app = Router::new()
+    let mut app = Router::new()
         .nest_service("/scanner", ServeDir::new("web/scanner"))
         .merge(routes::router())
         .with_state(state);
+    if let Some(cors) = cors_layer(&cors_origins) {
+        app = app.layer(cors);
+    }
     let listener = tokio::net::TcpListener::bind(&bind_addr)
         .await
         .map_err(|err| format!("failed to bind {bind_addr}: {err}"))?;

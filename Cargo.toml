@@ -22,4 +22,4 @@ solana-commitment-config = "3.1.1"
 solana-program3 = { package = "solana-program", version = "3.0.0" }
 solana-sdk = "5.0.0"
 tokio = { version = "1.54.1", features = ["full"] }
-tower-http = { version = "0.6", features = ["fs"] }
+tower-http = { version = "0.6", features = ["fs", "cors"] }

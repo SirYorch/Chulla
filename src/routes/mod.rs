@@ -1,21 +1,41 @@
 use crate::state::SharedState;
 use axum::{
     Router,
+    extract::DefaultBodyLimit,
     routing::{get, post},
 };
 
+pub mod account;
 pub mod events;
 pub mod tickets;
 
 pub fn router() -> Router<SharedState> {
     Router::new()
         .route("/health", get(health))
+        .route("/api/v1/auth/signup", post(account::signup))
+        .route("/api/v1/auth/login", post(account::login))
+        .route("/api/v1/auth/refresh", post(account::refresh))
+        .route("/api/v1/auth/recover", post(account::recover))
+        .route("/api/v1/me", get(account::me).patch(account::update_me))
         .route("/api/v1/events", get(events::list).post(events::create))
+        .route("/api/v1/events/mine", get(events::mine))
         .route(
             "/api/v1/events/{id}",
             get(events::get)
                 .patch(events::update)
                 .delete(events::cancel),
+        )
+        .route("/api/v1/events/{id}/attendees", get(events::attendees))
+        .route("/api/v1/events/{id}/stats", get(events::stats))
+        .route("/api/v1/events/{id}/raffle", post(events::raffle))
+        .route(
+            "/api/v1/events/{id}/banner",
+            post(events::upload_banner)
+                .layer(DefaultBodyLimit::max(events::MAX_BANNER_BYTES + 1024)),
+        )
+        .route(
+            "/api/v1/events/{id}/announcements",
+            get(events::list_announcements).post(events::create_announcement),
         )
         .route("/api/v1/tickets/checkout", post(tickets::checkout))
         .route("/api/v1/tickets/mine", get(tickets::my_tickets))

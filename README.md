@@ -151,20 +151,34 @@ Todas las respuestas de error son `{"error":"..."}`.
 | `GET` | `/health` | público | Healthcheck. |
 | `GET` | `/scanner/` | público | PWA del escáner offline. |
 | `GET` | `/api/v1/qr/public-key` | público | Clave pública Ed25519 para verificar QR offline. |
-| `GET` | `/api/v1/events` | público | Lista eventos. |
-| `POST` | `/api/v1/events` | admin | Crea evento en `draft`. |
+| `POST` | `/api/v1/auth/signup` | público | Body `{"email","password"}`. Devuelve `access_token`, `refresh_token` y `user`. Si el proyecto exige confirmar correo, no hay tokens. |
+| `POST` | `/api/v1/auth/login` | público | Body `{"email","password"}`. Misma respuesta que signup. |
+| `POST` | `/api/v1/auth/refresh` | público | Body `{"refresh_token"}`. |
+| `GET` | `/api/v1/me` | usuario | Perfil propio (`display_name`, `wallet_address`, `role`). |
+| `PATCH` | `/api/v1/me` | usuario | Body `{"display_name"?, "wallet_address"?}`. La wallet debe ser base58 de 32 bytes. |
+| `GET` | `/api/v1/events` | público | Lista eventos a la venta. Query opcional `category` (`musica`, `tech`, `conferencias`, `festivales`) y `q` (nombre o recinto). |
+| `GET` | `/api/v1/events/mine` | usuario | Eventos que organiza el usuario. |
+| `POST` | `/api/v1/events` | usuario | Crea evento en `draft`. Acepta `description`, `category`, `tier_name`, `banner_url`, `qr_ttl_seconds` (5–300). |
 | `GET` | `/api/v1/events/{id}` | público | Detalle de evento. |
-| `PATCH` | `/api/v1/events/{id}` | admin organizador | Actualiza evento; usar `{"status":"on_sale"}` para abrir venta. |
-| `DELETE` | `/api/v1/events/{id}` | admin organizador | Cancela evento; requiere `{"reason":"..."}`. |
-| `POST` | `/api/v1/tickets/checkout` | usuario | Body `{"event_id":"...","idempotency_key":"..."}`. |
-| `GET` | `/api/v1/tickets/mine` | usuario | Boletos del usuario. |
+| `PATCH` | `/api/v1/events/{id}` | organizador o admin | Actualiza evento; usar `{"status":"on_sale"}` para abrir venta. |
+| `GET` | `/api/v1/events/{id}/attendees` | organizador o admin | Boletos `valid`/`used` con nombre visible. |
+| `GET` | `/api/v1/events/{id}/stats` | organizador o admin | Capacidad, vendidos, disponibles, check-ins e ingresos en centavos. |
+| `POST` | `/api/v1/events/{id}/raffle` | organizador o admin | Sorteo aleatorio. Body opcional `{"ticket_ids":[...]}`. Queda en `raffle_draws`. |
+| `GET` / `POST` | `/api/v1/events/{id}/announcements` | organizador o admin | Registra difusiones `{"title","content","is_poap"?}`. No envía push ni mintea POAP. |
+| `DELETE` | `/api/v1/events/{id}` | organizador o admin | Cancela evento; requiere `{"reason":"..."}`. |
+| `POST` | `/api/v1/tickets/checkout` | usuario | Body `{"event_id":"...","idempotency_key":"...","quantity":1..10}`. Devuelve `ticket`/`payment` (primer boleto) y `tickets`/`payments`. |
+| `GET` | `/api/v1/tickets/mine` | usuario | Boletos del usuario con el evento embebido. |
 | `GET` | `/api/v1/tickets/{id}` | dueño o admin | Detalle de boleto. |
 | `POST` | `/api/v1/tickets/{id}/qr` | dueño | Body `{"ts":<unix_seconds>,"nonce":<number>,"ttl_seconds":<opcional>}`. |
-| `POST` | `/api/v1/checkin` | admin | Body `{"qr":"chulla:v1:..."}` o `{"qr":"chulla:v2:..."}`. |
-| `GET` | `/api/v1/checkin/snapshot` | admin | Query `event_id`; devuelve snapshot firmado. |
-| `POST` | `/api/v1/scanner/devices` | admin | Body `{"event_id":"...","label":"...","public_key":"..."}`. |
+| `POST` | `/api/v1/checkin` | organizador o admin | Body `{"qr":"chulla:v1:..."}` o `{"qr":"chulla:v2:..."}`. |
+| `GET` | `/api/v1/checkin/snapshot` | organizador o admin | Query `event_id`; devuelve snapshot firmado. |
+| `POST` | `/api/v1/scanner/devices` | organizador o admin | Body `{"event_id":"...","label":"...","public_key":"..."}`. |
 | `POST` | `/api/v1/checkin/offline` | dispositivo | Body con `device_id`, `event_id`, `snapshot_version`, `results`; header `x-chulla-device-signature`. |
 | `POST` | `/api/v1/webhooks/payments` | firma HMAC | Body con `idempotency_key`, `status`, `amount_cents`, `currency`; header `x-chulla-signature`. |
+
+Migraciones nuevas: `0004_app_connect.sql` añade columnas de evento, `announcements` y `raffle_draws`. Aplícala antes de usar la app.
+
+Para llamar al backend desde Flutter web, define `CHULLA_CORS_ORIGINS` (orígenes separados por coma, o `*` en desarrollo).
 
 La firma del webhook es el hex de `HMAC-SHA256(CHULLA_PAYMENT_WEBHOOK_SECRET, cuerpo_crudo)`.
 

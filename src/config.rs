@@ -27,6 +27,8 @@ pub struct Config {
     pub das_max_depth: u32,
     pub soulbound: bool,
     pub offline_qr_ttl_secs: i64,
+    /// Orígenes permitidos por CORS (`CHULLA_CORS_ORIGINS`, separados por coma; `*` = todos).
+    pub cors_origins: Vec<String>,
 }
 
 impl Config {
@@ -84,6 +86,15 @@ impl Config {
             das_max_depth: number("DAS_MAX_DEPTH", 20) as u32,
             soulbound: flag("CHULLA_SOULBOUND"),
             offline_qr_ttl_secs: number("CHULLA_OFFLINE_QR_TTL_SECS", 86400),
+            cors_origins: optional("CHULLA_CORS_ORIGINS")
+                .map(|value| {
+                    value
+                        .split(',')
+                        .map(|origin| origin.trim().to_string())
+                        .filter(|origin| !origin.is_empty())
+                        .collect()
+                })
+                .unwrap_or_default(),
         })
     }
 }

@@ -1,6 +1,7 @@
 use crate::{
-    auth::{AdminUser, AuthUser},
+    auth::AuthUser,
     error::{ApiError, ApiResult},
+    routes::events::{ensure_organizer, load_event},
     state::SharedState,
     supabase::{eq, first_row},
 };
@@ -17,10 +18,16 @@ use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::time::{SystemTime, UNIX_EPOCH};
 
+/// Máximo de boletos por compra en una sola petición.
+const MAX_CHECKOUT_QUANTITY: u32 = 10;
+
 #[derive(Deserialize)]
 pub struct CheckoutRequest {
     pub event_id: String,
     pub idempotency_key: String,
+    /// Cantidad de boletos (1..=10). Ausente = 1.
+    #[serde(default)]
+    pub quantity: Option<u32>,
 }
 
 #[derive(Deserialize)]
@@ -107,14 +114,14 @@ pub async fn checkout(
     if body.idempotency_key.trim().is_empty() || body.idempotency_key.len() > 128 {
         return Err(ApiError::bad_request("invalid idempotency_key"));
     }
+    let quantity = body.quantity.unwrap_or(1);
+    if !(1..=MAX_CHECKOUT_QUANTITY).contains(&quantity) {
+        return Err(ApiError::bad_request(format!(
+            "quantity must be between 1 and {MAX_CHECKOUT_QUANTITY}"
+        )));
+    }
 
-    let event = first_row(
-        state
-            .supabase
-            .query("events", &[eq("id", &body.event_id)])
-            .await?,
-    )
-    .await?;
+    let event = load_event(&state, &body.event_id).await?;
     let status = event["status"].as_str().unwrap_or("");
     if status != "on_sale" && status != "active" {
         return Err(ApiError::bad_request("event is not on sale"));
@@ -134,18 +141,60 @@ pub async fn checkout(
 
     let price_cents = event["price_cents"].as_i64().unwrap_or(0);
     let currency = event["currency"].as_str().unwrap_or("USD").to_string();
-    let digest = Sha256::digest(body.idempotency_key.as_bytes());
+
+    // Cada unidad tiene su propia clave derivada: reintentar la compra completa
+    // devuelve los mismos boletos (idempotente).
+    let mut tickets = Vec::with_capacity(quantity as usize);
+    let mut payments = Vec::with_capacity(quantity as usize);
+    for index in 0..quantity {
+        let key = if index == 0 {
+            body.idempotency_key.clone()
+        } else {
+            format!("{}#{index}", body.idempotency_key)
+        };
+        let issued = issue_one(
+            &state,
+            &body.event_id,
+            &user.id,
+            &wallet,
+            &key,
+            price_cents,
+            &currency,
+        )
+        .await?;
+        tickets.push(issued["ticket"].clone());
+        payments.push(issued["payment"].clone());
+    }
+
+    Ok(Json(json!({
+        "ticket": tickets.first().cloned().unwrap_or(Value::Null),
+        "payment": payments.first().cloned().unwrap_or(Value::Null),
+        "tickets": tickets,
+        "payments": payments,
+    })))
+}
+
+async fn issue_one(
+    state: &SharedState,
+    event_id: &str,
+    owner_id: &str,
+    wallet: &str,
+    idempotency_key: &str,
+    price_cents: i64,
+    currency: &str,
+) -> ApiResult<Value> {
+    let digest = Sha256::digest(idempotency_key.as_bytes());
     let ticket_number = format!("CH-{}", &hex(&digest)[..8]);
     let result = state
         .supabase
         .rpc(
             "issue_ticket",
             &json!({
-                "p_event_id": body.event_id,
-                "p_owner_id": user.id,
+                "p_event_id": event_id,
+                "p_owner_id": owner_id,
                 "p_owner_wallet": wallet,
                 "p_payment_id": null,
-                "p_idempotency_key": body.idempotency_key,
+                "p_idempotency_key": idempotency_key,
                 "p_ticket_number": ticket_number,
                 "p_price_cents": price_cents,
                 "p_currency": currency,
@@ -159,13 +208,13 @@ pub async fn checkout(
         .to_string();
 
     if state.config.mock_payments {
-        finalize_payment(&state, &payment_id, None).await?;
+        finalize_payment(state, &payment_id, None).await?;
     }
 
-    checkout_response(&state, &result["payment"]).await
+    checkout_response(state, &result["payment"]).await
 }
 
-async fn checkout_response(state: &SharedState, payment: &Value) -> ApiResult<Json<Value>> {
+async fn checkout_response(state: &SharedState, payment: &Value) -> ApiResult<Value> {
     let payment_id = payment["id"].as_str().unwrap_or("");
     let payment = first_row(
         state
@@ -179,7 +228,7 @@ async fn checkout_response(state: &SharedState, payment: &Value) -> ApiResult<Js
         .query("tickets", &[eq("payment_id", payment_id)])
         .await?;
     let ticket = first_row(tickets).await?;
-    Ok(Json(json!({ "ticket": ticket, "payment": payment })))
+    Ok(json!({ "ticket": ticket, "payment": payment }))
 }
 
 pub async fn payment_webhook(
@@ -353,13 +402,21 @@ async fn finalize_payment(
     Ok(updated_payment)
 }
 
+/// Boletos del usuario con el evento embebido (nombre, recinto, banner, fechas).
 pub async fn my_tickets(
     State(state): State<SharedState>,
     user: AuthUser,
 ) -> ApiResult<Json<Value>> {
     let tickets = state
         .supabase
-        .query("tickets", &[eq("owner_id", &user.id)])
+        .query(
+            "tickets",
+            &[
+                eq("owner_id", &user.id),
+                ("select", String::from("*,events(*)")),
+                ("order", String::from("created_at.desc")),
+            ],
+        )
         .await?;
     Ok(Json(json!(tickets)))
 }
@@ -369,7 +426,16 @@ pub async fn get_ticket(
     user: AuthUser,
     Path(id): Path<String>,
 ) -> ApiResult<Json<Value>> {
-    let ticket = first_row(state.supabase.query("tickets", &[eq("id", &id)]).await?).await?;
+    let ticket = first_row(
+        state
+            .supabase
+            .query(
+                "tickets",
+                &[eq("id", &id), ("select", String::from("*,events(*)"))],
+            )
+            .await?,
+    )
+    .await?;
     if ticket["owner_id"].as_str() != Some(&user.id) && user.role != "admin" {
         return Err(ApiError::forbidden("ticket belongs to another user"));
     }
@@ -429,9 +495,11 @@ pub async fn qr_public_key(State(state): State<SharedState>) -> Json<Value> {
 
 pub async fn checkin_snapshot(
     State(state): State<SharedState>,
-    AdminUser(_user): AdminUser,
+    user: AuthUser,
     Query(query): Query<SnapshotQuery>,
 ) -> ApiResult<Json<Value>> {
+    let event = load_event(&state, &query.event_id).await?;
+    ensure_organizer(&event, &user)?;
     let rows = state
         .supabase
         .query(
@@ -476,9 +544,11 @@ pub async fn checkin_snapshot(
 
 pub async fn register_scanner(
     State(state): State<SharedState>,
-    AdminUser(_user): AdminUser,
+    user: AuthUser,
     Json(body): Json<ScannerDeviceRequest>,
 ) -> ApiResult<Json<Value>> {
+    let event = load_event(&state, &body.event_id).await?;
+    ensure_organizer(&event, &user)?;
     if body.label.trim().is_empty() || body.label.len() > 128 {
         return Err(ApiError::bad_request("invalid device label"));
     }
@@ -507,11 +577,13 @@ pub async fn register_scanner(
 
 pub async fn checkin(
     State(state): State<SharedState>,
-    AdminUser(_user): AdminUser,
+    user: AuthUser,
     Json(body): Json<CheckinRequest>,
 ) -> ApiResult<Json<Value>> {
     let payload = parse_qr(&state.signing_key, &body.qr)?;
     validate_qr_window(&payload)?;
+    let event = load_event(&state, &payload.e).await?;
+    ensure_organizer(&event, &user)?;
 
     let ticket = first_row(
         state
@@ -766,7 +838,7 @@ fn now_secs() -> i64 {
         .unwrap_or(0)
 }
 
-fn hex(bytes: &[u8]) -> String {
+pub fn hex(bytes: &[u8]) -> String {
     bytes.iter().map(|byte| format!("{byte:02x}")).collect()
 }
 

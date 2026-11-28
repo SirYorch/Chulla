@@ -298,6 +298,7 @@ mod tests {
             das_max_depth: 20,
             soulbound: false,
             offline_qr_ttl_secs: 86400,
+            cors_origins: Vec::new(),
         }
     }
 
