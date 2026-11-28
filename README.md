@@ -63,25 +63,41 @@ El servidor escucha en `BIND_ADDR` (por defecto `0.0.0.0:3000`).
 
    Imprime `SOLANA_FEE_PAYER_KEYPAIR`, `FEE_PAYER_PUBKEY` y `CHULLA_QR_SIGNING_KEY`.
 
-2. Fondea el `FEE_PAYER_PUBKEY` en devnet. Sin SOL, cualquier transacción fallará.
+2. Fondea el `FEE_PAYER_PUBKEY`: en devnet con el faucet o en local con `solana airdrop 10 "$FEE_PAYER_PUBKEY" --url http://127.0.0.1:8899`. Sin SOL, cualquier transacción fallará.
 
-3. Crea el árbol de cNFT con esas mismas variables de entorno:
+3. Si usas validador local, clona los ejecutables (no solo las cuentas) e incluye MPL Core porque `MintV2` lo invoca:
+
+   ```bash
+   export PATH="$HOME/.local/share/solana/install/active_release/bin:$PATH"
+   solana-test-validator --reset \
+     --url https://api.devnet.solana.com \
+     --clone-upgradeable-program BGUMAp9Gq7iTEuizy4pqaxsTyUCBK68MDfK752saRPUY \
+     --clone-upgradeable-program mcmt6YrQEMKw8Mw43FmpRLmf7BqRnFMKmAcbxE3xkAW \
+     --clone-upgradeable-program mnoopTCrg4p8ry25e4bcWA9XZjbNjMTfgYVGGEdRsf3 \
+     --clone-upgradeable-program CoREENxT6tW1HoK8ypY1SxRMZTcVPm7R94rH4PZNhX7d
+   ```
+
+   Si el puerto gossip 8000 está ocupado, añade `--gossip-port <otro>`. Con `--clone` simple aparece `Program is not cached`.
+
+4. Crea el árbol de cNFT con esas mismas variables de entorno:
 
    ```bash
    set -a; . ./.env; set +a
    cargo run -- --create-tree
    ```
 
-   Imprime `CHULLA_MERKLE_TREE` y `CHULLA_TREE_CONFIG`; cópialos a `.env`.
+   Imprime `CHULLA_MERKLE_TREE` y `CHULLA_TREE_CONFIG`; cópialos a `.env`. El comando ya crea y fondea la cuenta Merkle, calcula el canopy mínimo y firma con el keypair del tree.
 
-4. Deja definidas en `.env` las cuatro variables de Solana y desactiva el mock:
+5. Deja definidas en `.env` las cuatro variables de Solana y desactiva el mock:
 
    ```bash
    export CHULLA_MOCK_PAYMENTS=false
    cargo run
    ```
 
-5. Con el pago real, el webhook con `status: "paid"` ejecuta el mint y guarda `asset_id`, `merkle_tree` y la firma en la auditoría. En modo mock el checkout ya hace esa finalización, pero sin mintear.
+   Si el tree se creó en un validador temporal, exporta también `SOLANA_RPC_URL` con su puerto antes de `cargo run`.
+
+6. Con el pago real, el webhook con `status: "paid"` ejecuta el mint y guarda `asset_id`, `merkle_tree` y la firma en la auditoría. En modo mock el checkout ya hace esa finalización, pero sin mintear. El nombre del NFT se recorta a 32 bytes porque Bubblegum rechaza nombres más largos.
 
 El flujo de código es: `src/config.rs` construye `SolanaConfig` solo si están las cuatro variables → `src/main.rs` crea el `Minter` → `src/routes/tickets.rs` llama a `mint_ticket` al pagar → `src/solana.rs` construye y envía la transacción Bubblegum V2.
 
@@ -116,6 +132,8 @@ cargo check
 cargo test
 cargo run
 ```
+
+`cargo clippy` termina con un warning conocido: `too_many_arguments` en `src/supabase.rs:34`.
 
 ## Limitaciones actuales
 

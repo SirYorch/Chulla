@@ -4,3 +4,4 @@ Cargo.lock
 /tasks
 .opencode/
 AGENTS.md
+test-ledger/

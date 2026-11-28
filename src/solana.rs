@@ -2,12 +2,18 @@ use crate::{
     config::SolanaConfig,
     error::{ApiError, ApiResult},
 };
+use borsh::BorshDeserialize;
+use mpl_account_compression::state::{
+    CONCURRENT_MERKLE_TREE_HEADER_SIZE_V1, ConcurrentMerkleTreeHeader, merkle_tree_get_size,
+};
 use mpl_bubblegum::{
     accounts::TreeConfig,
     instructions::{CreateTreeConfigV2Builder, MintV2Builder},
     types::{MetadataArgsV2, TokenStandard},
 };
+use serde::Serialize;
 use solana_client::rpc_client::RpcClient;
+use solana_commitment_config::CommitmentConfig;
 use solana_program3::{
     instruction::Instruction as LegacyInstruction, pubkey::Pubkey as LegacyPubkey,
 };
@@ -69,13 +75,44 @@ impl Minter {
             .public(true)
             .instruction();
 
+        let mut header = ConcurrentMerkleTreeHeader::try_from_slice(&[0u8; 56])
+            .map_err(|err| format!("merkle header failed: {err}"))?;
+        header.initialize(max_depth, max_buffer_size, &tree_config, 0);
+        let tree_size = merkle_tree_get_size(&header)
+            .map_err(|err| format!("merkle tree size failed: {err}"))?;
+        let canopy_nodes = 2u64.pow(max_depth.saturating_sub(17) + 1) - 2;
+        let space =
+            CONCURRENT_MERKLE_TREE_HEADER_SIZE_V1 + tree_size + (canopy_nodes as usize) * 32;
+
         let payer_pubkey = self.fee_payer.pubkey();
+        let lamports = self
+            .rpc
+            .get_minimum_balance_for_rent_exemption(space)
+            .map_err(|err| format!("rent failed: {err}"))?;
+        let compression_program =
+            modern_pubkey(legacy_pubkey(&mpl_account_compression::id().to_string())?);
+        let data = bincode::serialize(&SystemInstruction::CreateAccount {
+            lamports,
+            space: space as u64,
+            owner: compression_program,
+        })
+        .map_err(|err| format!("create account data failed: {err}"))?;
+        let create_ix = Instruction {
+            program_id: modern_pubkey(legacy_pubkey("11111111111111111111111111111111")?),
+            accounts: vec![
+                AccountMeta::new(payer_pubkey, true),
+                AccountMeta::new(tree.pubkey(), true),
+            ],
+            data,
+        };
         let blockhash = self
             .rpc
             .get_latest_blockhash()
             .map_err(|err| format!("blockhash failed: {err}"))?;
-        let mut transaction =
-            Transaction::new_with_payer(&[convert_instruction(legacy_ix)], Some(&payer_pubkey));
+        let mut transaction = Transaction::new_with_payer(
+            &[create_ix, convert_instruction(legacy_ix)],
+            Some(&payer_pubkey),
+        );
         transaction
             .try_partial_sign(&[&self.fee_payer, &tree], blockhash)
             .map_err(|err| format!("sign failed: {err}"))?;
@@ -100,7 +137,7 @@ impl Minter {
         let asset_id = mpl_bubblegum::utils::get_asset_id(&self.merkle_tree, nonce);
 
         let metadata = MetadataArgsV2 {
-            name: format!("Chulla #{} - {}", ticket_number, event_name),
+            name: truncate_utf8(&format!("Chulla #{} - {}", ticket_number, event_name), 32),
             symbol: String::from("CHULLA"),
             uri: format!(
                 "{}/{}.json",
@@ -148,14 +185,21 @@ impl Minter {
             .rpc
             .send_transaction(transaction)
             .map_err(|err| ApiError::internal(format!("solana send failed: {err}")))?;
-        let confirmed = self
-            .rpc
-            .confirm_transaction(&signature)
+        let commitment = CommitmentConfig::confirmed();
+        self.rpc
+            .poll_for_signature_with_commitment(&signature, commitment)
             .map_err(|err| ApiError::internal(format!("solana confirm failed: {err}")))?;
-        if !confirmed {
-            return Err(ApiError::internal("solana transaction was not confirmed"));
+        match self
+            .rpc
+            .get_signature_status_with_commitment(&signature, commitment)
+        {
+            Ok(Some(Ok(()))) => Ok(signature),
+            Ok(Some(Err(err))) => Err(ApiError::internal(format!(
+                "solana transaction failed: {err}"
+            ))),
+            Ok(None) => Err(ApiError::internal("solana transaction was not confirmed")),
+            Err(err) => Err(ApiError::internal(format!("solana confirm failed: {err}"))),
         }
-        Ok(signature)
     }
 }
 
@@ -175,10 +219,30 @@ fn convert_instruction(legacy_ix: LegacyInstruction) -> Instruction {
     }
 }
 
+#[derive(Serialize)]
+enum SystemInstruction {
+    CreateAccount {
+        lamports: u64,
+        space: u64,
+        owner: Pubkey,
+    },
+}
+
 fn legacy_pubkey(value: &str) -> Result<LegacyPubkey, String> {
     LegacyPubkey::from_str(value).map_err(|err| format!("invalid solana pubkey: {err}"))
 }
 
 fn modern_pubkey(value: LegacyPubkey) -> Pubkey {
     Pubkey::from(value.to_bytes())
+}
+
+fn truncate_utf8(value: &str, max_bytes: usize) -> String {
+    if value.len() <= max_bytes {
+        return value.to_string();
+    }
+    let mut end = max_bytes;
+    while !value.is_char_boundary(end) {
+        end -= 1;
+    }
+    value[..end].to_string()
 }
