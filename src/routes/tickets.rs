@@ -136,9 +136,6 @@ pub async fn checkout(
     )
     .await?;
     let wallet = profile["wallet_address"].as_str().unwrap_or("").to_string();
-    if state.minter.is_some() && wallet.is_empty() {
-        return Err(ApiError::bad_request("user has no linked wallet"));
-    }
 
     let price_cents = event["price_cents"].as_i64().unwrap_or(0);
     let currency = event["currency"].as_str().unwrap_or("USD").to_string();
@@ -149,9 +146,6 @@ pub async fn checkout(
         if state.config.mock_payments {
             None
         } else {
-            if wallet.is_empty() {
-                return Err(ApiError::bad_request("link a Solana wallet before buying"));
-            }
             Some(
                 state.config.payment_receiver.clone().ok_or_else(|| {
                     ApiError::internal("CHULLA_PAYMENT_RECEIVER is not configured")
@@ -240,18 +234,6 @@ pub async fn confirm_payments(
         .clone()
         .ok_or_else(|| ApiError::internal("CHULLA_PAYMENT_RECEIVER is not configured"))?;
 
-    let profile = first_row(
-        state
-            .supabase
-            .query("profiles", &[eq("id", &user.id)])
-            .await?,
-    )
-    .await?;
-    let wallet = profile["wallet_address"].as_str().unwrap_or("").to_string();
-    if wallet.is_empty() {
-        return Err(ApiError::bad_request("link a Solana wallet before paying"));
-    }
-
     // Revisa que cada pago sea del usuario y siga pendiente; suma lo que debe pagarse.
     let mut total_lamports = 0u64;
     for payment_id in &body.payment_ids {
@@ -289,6 +271,14 @@ pub async fn confirm_payments(
     }
 
     if !state.config.mock_chain {
+        let profile = first_row(
+            state
+                .supabase
+                .query("profiles", &[eq("id", &user.id)])
+                .await?,
+        )
+        .await?;
+        let wallet = profile["wallet_address"].as_str().unwrap_or("").to_string();
         let transaction =
             payments::fetch_transaction(&state.config.payment_rpc_url, signature).await?;
         payments::check_transfer(&transaction, &wallet, &receiver, total_lamports)?;
