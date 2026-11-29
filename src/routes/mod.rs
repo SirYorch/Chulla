@@ -41,6 +41,10 @@ pub fn router() -> Router<SharedState> {
         .route("/api/v1/tickets/mine", get(tickets::my_tickets))
         .route("/api/v1/tickets/{id}", get(tickets::get_ticket))
         .route("/api/v1/tickets/{id}/qr", post(tickets::sign_qr))
+        .route(
+            "/api/v1/tickets/{id}/payment-request",
+            get(tickets::payment_request_for_ticket),
+        )
         .route("/api/v1/payments/confirm", post(tickets::confirm_payments))
         .route("/api/v1/qr/public-key", get(tickets::qr_public_key))
         .route("/api/v1/checkin", post(tickets::checkin))

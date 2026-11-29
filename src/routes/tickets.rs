@@ -569,6 +569,46 @@ pub async fn get_ticket(
     Ok(Json(ticket))
 }
 
+/// Solicitud de pago de un boleto pendiente: la app la usa para pagar desde el detalle
+/// del boleto. Solo el dueño puede verla; si el pago ya está hecho responde 409.
+pub async fn payment_request_for_ticket(
+    State(state): State<SharedState>,
+    user: AuthUser,
+    Path(id): Path<String>,
+) -> ApiResult<Json<Value>> {
+    let receiver = state
+        .config
+        .payment_receiver
+        .clone()
+        .ok_or_else(|| ApiError::internal("CHULLA_PAYMENT_RECEIVER is not configured"))?;
+    let ticket = first_row(state.supabase.query("tickets", &[eq("id", &id)]).await?).await?;
+    if ticket["owner_id"].as_str() != Some(user.id.as_str()) {
+        return Err(ApiError::forbidden("ticket belongs to another user"));
+    }
+    let payment_id = ticket["payment_id"]
+        .as_str()
+        .ok_or_else(|| ApiError::bad_request("ticket has no payment"))?
+        .to_string();
+    let payment = first_row(
+        state
+            .supabase
+            .query("payments", &[eq("id", &payment_id)])
+            .await?,
+    )
+    .await?;
+    if payment["status"].as_str() != Some("pending") {
+        return Err(ApiError::conflict("payment is not pending"));
+    }
+    let cents = payment["amount_cents"].as_i64().unwrap_or(0);
+    let lamports = payments::lamports_for_cents(cents, state.config.sol_usd_rate);
+    Ok(Json(json!({
+        "receiver": receiver,
+        "amount_lamports": lamports,
+        "amount_sol": payments::sol_string(lamports),
+        "payment_ids": [payment_id],
+    })))
+}
+
 pub async fn sign_qr(
     State(state): State<SharedState>,
     user: AuthUser,

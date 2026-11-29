@@ -38,6 +38,9 @@ fn cors_layer(origins: &[String]) -> Option<CorsLayer> {
 
 #[tokio::main]
 async fn main() -> Result<(), String> {
+    // Carga .env si existe. No sobrescribe variables ya exportadas en la shell.
+    let _ = dotenvy::dotenv();
+
     if std::env::args().skip(1).any(|arg| arg == "--generate-keys") {
         let fee_payer = Keypair::new();
         let qr_seed = *Keypair::new().secret_bytes();
