@@ -18,7 +18,10 @@ use std::sync::Arc;
 use tower_http::{
     cors::{AllowOrigin, Any, CorsLayer},
     services::ServeDir,
+    trace::{DefaultMakeSpan, DefaultOnResponse, TraceLayer},
 };
+use tracing::Level;
+use tracing_subscriber::{EnvFilter, layer::SubscriberExt, util::SubscriberInitExt};
 
 /// CORS solo si hay orígenes configurados. `*` permite cualquier origen (desarrollo).
 fn cors_layer(origins: &[String]) -> Option<CorsLayer> {
@@ -40,6 +43,10 @@ fn cors_layer(origins: &[String]) -> Option<CorsLayer> {
 async fn main() -> Result<(), String> {
     // Carga .env si existe. No sobrescribe variables ya exportadas en la shell.
     let _ = dotenvy::dotenv();
+    tracing_subscriber::registry()
+        .with(EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new("info")))
+        .with(tracing_subscriber::fmt::layer())
+        .init();
 
     if std::env::args().skip(1).any(|arg| arg == "--generate-keys") {
         let fee_payer = Keypair::new();
@@ -128,6 +135,11 @@ async fn main() -> Result<(), String> {
     let mut app = Router::new()
         .nest_service("/scanner", ServeDir::new("web/scanner"))
         .merge(routes::router())
+        .layer(
+            TraceLayer::new_for_http()
+                .make_span_with(DefaultMakeSpan::new().level(Level::INFO))
+                .on_response(DefaultOnResponse::new().level(Level::INFO)),
+        )
         .with_state(state);
     if let Some(cors) = cors_layer(&cors_origins) {
         app = app.layer(cors);

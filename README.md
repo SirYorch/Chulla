@@ -61,6 +61,8 @@ curl http://127.0.0.1:3000/scanner/
 
 El servidor escucha en `BIND_ADDR` (por defecto `0.0.0.0:3000`). El escáner offline se sirve en `/scanner/`.
 
+Scripts de demo (Fase 2): `scripts/run_mock.sh` (mock sin Solana), `scripts/demo_mock.sh` (E2E mock: login → evento → checkout → QR → check-in → replay 409; `CHULLA_API`, `CHULLA_EMAIL`, `CHULLA_PASSWORD`; no imprime secretos), `scripts/seed_demo.sh`. `scripts/` no debe contener secretos. **Guía paso a paso para ejecutar y probar la demo (local, emulador Android y LAN): `docs/DEMO_GUIDE.md`**. Plan grabable: `ChullaApp/DEMO_PLAN.md`.
+
 ## Ejecutar con mint real en Solana
 
 1. Genera llaves nuevas si hace falta:
@@ -154,6 +156,7 @@ Todas las respuestas de error son `{"error":"..."}`.
 | `POST` | `/api/v1/auth/signup` | público | Body `{"email","password"}`. Devuelve `access_token`, `refresh_token` y `user`. Si el proyecto exige confirmar correo, no hay tokens. |
 | `POST` | `/api/v1/auth/login` | público | Body `{"email","password"}`. Misma respuesta que signup. |
 | `POST` | `/api/v1/auth/refresh` | público | Body `{"refresh_token"}`. |
+| `POST` | `/api/v1/auth/recover` | público | Recuperación de contraseña vía Supabase. |
 | `GET` | `/api/v1/me` | usuario | Perfil propio (`display_name`, `wallet_address`, `role`). |
 | `PATCH` | `/api/v1/me` | usuario | Body `{"display_name"?, "wallet_address"?}`. La wallet debe ser base58 de 32 bytes. |
 | `GET` | `/api/v1/events` | público | Lista eventos a la venta. Query opcional `category` (`musica`, `tech`, `conferencias`, `festivales`) y `q` (nombre o recinto). |
@@ -165,8 +168,9 @@ Todas las respuestas de error son `{"error":"..."}`.
 | `GET` | `/api/v1/events/{id}/stats` | organizador o admin | Capacidad, vendidos, disponibles, check-ins e ingresos en centavos. |
 | `POST` | `/api/v1/events/{id}/raffle` | organizador o admin | Sorteo aleatorio. Body opcional `{"ticket_ids":[...]}`. Queda en `raffle_draws`. |
 | `GET` / `POST` | `/api/v1/events/{id}/announcements` | organizador o admin | Registra difusiones `{"title","content","is_poap"?}`. No envía push ni mintea POAP. |
+| `POST` | `/api/v1/events/{id}/banner` | organizador o admin | Sube banner (multipart; JPEG/PNG/WebP ≤5 MB; bucket `event-banners`). |
 | `DELETE` | `/api/v1/events/{id}` | organizador o admin | Cancela evento; requiere `{"reason":"..."}`. |
-| `POST` | `/api/v1/tickets/checkout` | usuario | Body `{"event_id":"...","idempotency_key":"...","quantity":1..10}`. Devuelve `ticket`/`payment` (primer boleto) y `tickets`/`payments`. |
+| `POST` | `/api/v1/tickets/checkout` | usuario | Body `{"event_id":"...","idempotency_key":"...","quantity":1..10}`. Devuelve `ticket`/`payment` (primer boleto), `tickets`/`payments` y `payment_request` (real) o `null` (mock). |
 | `GET` | `/api/v1/tickets/mine` | usuario | Boletos del usuario con el evento embebido. |
 | `GET` | `/api/v1/tickets/{id}` | dueño o admin | Detalle de boleto. |
 | `POST` | `/api/v1/tickets/{id}/qr` | dueño | Body `{"ts":<unix_seconds>,"nonce":<number>,"ttl_seconds":<opcional>}`. |
@@ -174,13 +178,27 @@ Todas las respuestas de error son `{"error":"..."}`.
 | `GET` | `/api/v1/checkin/snapshot` | organizador o admin | Query `event_id`; devuelve snapshot firmado. |
 | `POST` | `/api/v1/scanner/devices` | organizador o admin | Body `{"event_id":"...","label":"...","public_key":"..."}`. |
 | `POST` | `/api/v1/checkin/offline` | dispositivo | Body con `device_id`, `event_id`, `snapshot_version`, `results`; header `x-chulla-device-signature`. |
+| `POST` | `/api/v1/payments/confirm` | usuario | Pago en SOL real: `{"payment_ids":[...],"signature":"<tx>"}`; verifica transferencia on-chain salvo `CHULLA_MOCK_CHAIN=true`. |
 | `POST` | `/api/v1/webhooks/payments` | firma HMAC | Body con `idempotency_key`, `status`, `amount_cents`, `currency`; header `x-chulla-signature`. |
 
-Migraciones nuevas: `0004_app_connect.sql` añade columnas de evento, `announcements` y `raffle_draws`. Aplícala antes de usar la app.
+Migraciones: aplica **todas** (`0001`–`0005`). `0004_app_connect.sql` añade columnas de evento (`description`, `category`, `tier_name`, `banner_url`, `featured`, `qr_ttl_seconds`), `announcements` y `raffle_draws`; `0005_event_banners_bucket.sql` crea el bucket `event-banners`.
 
-Para llamar al backend desde Flutter web, define `CHULLA_CORS_ORIGINS` (orígenes separados por coma, o `*` en desarrollo).
+Para llamar al backend desde Flutter web, define `CHULLA_CORS_ORIGINS` (orígenes separados por coma, o `*` en desarrollo). Backend multi-dispositivo: `BIND_ADDR=0.0.0.0:3000` + `http://<IP-LAN>:3000`; ver `ChullaApp/DEMO_PLAN.md`.
+
+Pagos reales en SOL (no en la demo mock): `CHULLA_MOCK_PAYMENTS=false`, `CHULLA_PAYMENT_RECEIVER`, `CHULLA_PAYMENT_RPC_URL`, `CHULLA_SOL_USD_RATE`, wallet del usuario; checkout devuelve `payment_request`; confirmar con `POST /api/v1/payments/confirm`. `CHULLA_MOCK_CHAIN=true` **solo pruebas**.
 
 La firma del webhook es el hex de `HMAC-SHA256(CHULLA_PAYMENT_WEBHOOK_SECRET, cuerpo_crudo)`.
+
+## Logs de peticiones
+
+El servidor emite un log `INFO` por cada respuesta con `method`, `uri`, `version`, `status` y `latency`. No se loggean bodies ni headers sensibles.
+
+```bash
+cargo run
+RUST_LOG=debug cargo run
+```
+
+El filtro por defecto es `info`; `RUST_LOG` lo sobrescribe.
 
 ## Verificación
 
@@ -192,7 +210,7 @@ cargo test
 cargo run
 ```
 
-Estado real: `cargo fmt --check`, `cargo clippy`, `cargo check` y `cargo test` (11/11) en verde; `cargo run` arranca en modo mock y `/scanner/` y `/api/v1/qr/public-key` responden `200`.
+Estado real: `cargo fmt --check`, `cargo clippy`, `cargo check` y `cargo test` (26/26) en verde; `cargo run` arranca en modo mock y `/scanner/` y `/api/v1/qr/public-key` responden `200`. Los logs de petición se verificaron en el puerto `3001` sin interferir con el backend activo en `3000`. Guía de demo: `docs/DEMO_GUIDE.md`.
 
 ## Limitaciones actuales
 

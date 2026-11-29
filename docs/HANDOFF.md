@@ -8,10 +8,11 @@ _Actualizado: 2026-11-28_
 
 ## Estado actual
 - Commit actual: `1954bd9` (`feat: add soulbound cNFTs, DAS verification and offline scanner`). Commit previo: `ef227cb` (`fix: preallocate Merkle tree and enable real cNFT minting`).
-- Migraciones aplicadas al proyecto remoto vía pooler:
+- Migraciones aplicadas al proyecto remoto vía pooler (según este handoff):
   - `0001_initial_schema.sql`
   - `0002_demo_hardening.sql`
   - `0003_claim_ticket_optional_device.sql`
+- En disco además existen `0004_app_connect.sql` y `0005_event_banners_bucket.sql`; **verificar** `supabase db push` (app Flutter requiere `0004`; banners `0005`). `README` pide aplicar `0001`–`0005`.
 - `issue_ticket` usa `SELECT ... FOR UPDATE` sobre `events` para capacidad atómica; `claim_ticket` usa `FOR UPDATE` sobre `tickets` para anti-replay concurrente y permite `p_device_id = null` en check-in online.
 - `tickets` ahora guarda `mint_nonce`, `mint_tx_signature` y `asset_id_source`; el `asset_id` Bubblegum se deriva del nonce persistente, no de `SystemTime`.
 - `src/das.rs` implementa `DAS_MODE=mock|helius`, `DAS_STRICT`, `getAsset`, `getAssetProof` y validación de owner/tree/leaf/burnt/proof.
@@ -53,6 +54,7 @@ _Actualizado: 2026-11-28_
 - `supabase db push --remote="$SUPABASE_DB_URL_POOLER" --yes`: `Finished supabase db push.`
 
 ## Pendiente / bloqueos
+- **Fase 2 (docs/scripts):** añadidos `scripts/run_mock.sh`, `scripts/demo_mock.sh`, `scripts/seed_demo.sh`; `AGENTS.md` sincronizado (migraciones `0001`–`0005`, sin `/qr`, pagos reales); `README` con endpoints/flags faltantes. **`/qr` no se recrea**; se elimina la afirmación; QR se renderiza en `/scanner/` + `Chulla_mobile`. `web/qr/` sigue vacío. **Offline in-app en Chulla Mobile** implementado; servicio cubierto con tests unitarios (snapshot de otro evento rechazado). El flujo offline del backend sí se verificó E2E contra Supabase con dispositivo Ed25519 real: snapshot verificado localmente, `checkin/offline` firmado `ok:true` y replay rechazado. **No se ejecutó E2E desde la UI de Flutter.** Guía: `docs/DEMO_GUIDE.md`.
 - No se corrió E2E completo de los nuevos endpoints con token admin real: hacen falta credenciales/JWT válido para `/checkin/snapshot` y `/scanner/devices`.
 - No se probó Helius real ni soulbound en devnet; hace falta `HELIUS_API_KEY` y un tree/colección desplegados.
 - Conviene confirmar los nombres de campo de la respuesta `getAsset` (`compression.asset_data_hash`, `flags`, `leaf_id`) contra Helius real.
