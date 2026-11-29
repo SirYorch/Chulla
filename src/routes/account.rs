@@ -123,7 +123,9 @@ pub async fn update_me(
         patch.insert(String::from("display_name"), json!(name));
     }
     if let Some(wallet) = body.wallet_address {
-        patch.insert(String::from("wallet_address"), json!(wallet.trim()));
+        let wallet = wallet.trim();
+        validate_wallet(wallet)?;
+        patch.insert(String::from("wallet_address"), json!(wallet));
     }
     if patch.is_empty() {
         return Err(ApiError::bad_request("no fields to update"));
@@ -144,6 +146,19 @@ fn validate_credentials(body: &Credentials) -> ApiResult<()> {
     if !(8..=128).contains(&body.password.len()) {
         return Err(ApiError::bad_request(
             "password must have 8 to 128 characters",
+        ));
+    }
+    Ok(())
+}
+
+/// Solana public keys son 32 bytes codificados en base58.
+pub fn validate_wallet(wallet: &str) -> ApiResult<()> {
+    let bytes = bs58::decode(wallet)
+        .into_vec()
+        .map_err(|_| ApiError::bad_request("wallet_address must be base58"))?;
+    if bytes.len() != 32 {
+        return Err(ApiError::bad_request(
+            "wallet_address must be a 32-byte Solana public key",
         ));
     }
     Ok(())
@@ -173,6 +188,23 @@ fn session_json(upstream: Value) -> Value {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn accepts_32_byte_wallet() {
+        let wallet = bs58::encode([7u8; 32]).into_string();
+        assert!(validate_wallet(&wallet).is_ok());
+    }
+
+    #[test]
+    fn rejects_wrong_length_wallet() {
+        let wallet = bs58::encode([7u8; 16]).into_string();
+        assert!(validate_wallet(&wallet).is_err());
+    }
+
+    #[test]
+    fn rejects_non_base58_wallet() {
+        assert!(validate_wallet("0OIl-not-base58").is_err());
+    }
 
     #[test]
     fn session_without_confirmation_keeps_user() {

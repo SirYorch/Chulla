@@ -76,9 +76,18 @@ impl Supabase {
 
     pub async fn auth_user(&self, token: &str) -> ApiResult<String> {
         let url = format!("{}/auth/v1/user", self.url);
+        // Supabase responde 403 (bad_jwt) con un token vencido. Para la app eso es
+        // una sesión caducada: se devuelve 401 para que el cliente renueve el token.
         let user: AuthResponse = self
             .send(Method::GET, url, &self.anon_key, token, None, &[], false)
-            .await?;
+            .await
+            .map_err(|err| {
+                if err.status.is_client_error() {
+                    ApiError::unauthorized("session expired or invalid")
+                } else {
+                    err
+                }
+            })?;
         Ok(user.id)
     }
 
