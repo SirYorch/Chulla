@@ -11,7 +11,6 @@ mod supabase;
 use axum::{Router, http::HeaderValue};
 use config::Config;
 use ed25519_dalek::SigningKey;
-use solana::Minter;
 use solana_sdk::{signature::Keypair, signer::Signer};
 use state::{AppState, SharedState};
 use std::sync::Arc;
@@ -64,41 +63,14 @@ async fn main() -> Result<(), String> {
     }
 
     if std::env::args().skip(1).any(|arg| arg == "--create-tree") {
-        let config = config::SolanaConfig {
-            rpc_url: std::env::var("SOLANA_RPC_URL")
-                .map_err(|_| String::from("missing SOLANA_RPC_URL"))?,
-            fee_payer_keypair: std::env::var("SOLANA_FEE_PAYER_KEYPAIR")
-                .map_err(|_| String::from("missing SOLANA_FEE_PAYER_KEYPAIR"))?,
-            merkle_tree: String::from("11111111111111111111111111111111"),
-            tree_config: String::from("11111111111111111111111111111111"),
-            metadata_base_uri: String::new(),
-            core_collection: None,
-        };
-        let minter = Minter::new(&config)?;
-        let (tree, tree_config) = minter.create_tree(20, 256)?;
-        println!("CHULLA_MERKLE_TREE={tree}");
-        println!("CHULLA_TREE_CONFIG={tree_config}");
-        return Ok(());
+        return solana::run_create_tree();
     }
 
     if std::env::args()
         .skip(1)
         .any(|arg| arg == "--create-collection")
     {
-        let config = config::SolanaConfig {
-            rpc_url: std::env::var("SOLANA_RPC_URL")
-                .map_err(|_| String::from("missing SOLANA_RPC_URL"))?,
-            fee_payer_keypair: std::env::var("SOLANA_FEE_PAYER_KEYPAIR")
-                .map_err(|_| String::from("missing SOLANA_FEE_PAYER_KEYPAIR"))?,
-            merkle_tree: String::from("11111111111111111111111111111111"),
-            tree_config: String::from("11111111111111111111111111111111"),
-            metadata_base_uri: String::new(),
-            core_collection: None,
-        };
-        let minter = Minter::new(&config)?;
-        let collection = minter.create_collection()?;
-        println!("CHULLA_CORE_COLLECTION={collection}");
-        return Ok(());
+        return solana::run_create_collection();
     }
 
     let config = Config::from_env()?;
@@ -114,7 +86,7 @@ async fn main() -> Result<(), String> {
     let signing_key = SigningKey::from_bytes(&key_array);
 
     let minter = match &config.solana {
-        Some(solana_config) => Some(Minter::new(solana_config)?),
+        Some(solana_config) => Some(solana::Minter::new(solana_config)?),
         None => None,
     };
 

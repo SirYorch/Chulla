@@ -1,6 +1,10 @@
+//! Cliente de Supabase para base de datos (PostgREST), RPC y Storage.
+//! La autenticación de usuarios vive en `supabase/auth.rs`.
+
+mod auth;
+
 use crate::error::{ApiError, ApiResult};
 use reqwest::{Client, Method};
-use serde::Deserialize;
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 
@@ -10,11 +14,6 @@ pub struct Supabase {
     url: String,
     service_key: String,
     anon_key: String,
-}
-
-#[derive(Deserialize)]
-struct AuthResponse {
-    id: String,
 }
 
 pub fn eq<'a>(column: &'a str, value: &str) -> (&'a str, String) {
@@ -72,44 +71,6 @@ impl Supabase {
 
         serde_json::from_str(&text)
             .map_err(|err| ApiError::internal(format!("invalid supabase response: {err}")))
-    }
-
-    pub async fn auth_user(&self, token: &str) -> ApiResult<String> {
-        let url = format!("{}/auth/v1/user", self.url);
-        // Supabase responde 403 (bad_jwt) con un token vencido. Para la app eso es
-        // una sesión caducada: se devuelve 401 para que el cliente renueve el token.
-        let user: AuthResponse = self
-            .send(Method::GET, url, &self.anon_key, token, None, &[], false)
-            .await
-            .map_err(|err| {
-                if err.status.is_client_error() {
-                    ApiError::unauthorized("session expired or invalid")
-                } else {
-                    err
-                }
-            })?;
-        Ok(user.id)
-    }
-
-    /// Llama a `/auth/v1/{path}` con la anon key (signup, token, etc.).
-    pub async fn auth_request(
-        &self,
-        path: &str,
-        params: &[(&str, String)],
-        body: &Value,
-    ) -> ApiResult<Value> {
-        let url = format!("{}/auth/v1/{path}", self.url);
-        let anon = self.anon_key.clone();
-        self.send(
-            Method::POST,
-            url,
-            &anon,
-            &anon,
-            Some(body.clone()),
-            params,
-            false,
-        )
-        .await
     }
 
     pub async fn query(&self, table: &str, params: &[(&str, String)]) -> ApiResult<Vec<Value>> {

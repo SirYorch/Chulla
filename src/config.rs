@@ -1,14 +1,5 @@
+use crate::solana::SolanaConfig;
 use std::env;
-
-#[derive(Clone)]
-pub struct SolanaConfig {
-    pub rpc_url: String,
-    pub fee_payer_keypair: String,
-    pub merkle_tree: String,
-    pub tree_config: String,
-    pub metadata_base_uri: String,
-    pub core_collection: Option<String>,
-}
 
 #[derive(Clone)]
 pub struct Config {
@@ -59,26 +50,6 @@ impl Config {
         let bind_addr = env::var("BIND_ADDR").unwrap_or_else(|_| "0.0.0.0:3000".to_string());
         let mock_payments = flag("CHULLA_MOCK_PAYMENTS");
 
-        let solana = match (
-            env::var("SOLANA_RPC_URL"),
-            env::var("SOLANA_FEE_PAYER_KEYPAIR"),
-            env::var("CHULLA_MERKLE_TREE"),
-            env::var("CHULLA_TREE_CONFIG"),
-        ) {
-            (Ok(rpc_url), Ok(fee_payer_keypair), Ok(merkle_tree), Ok(tree_config)) => {
-                Some(SolanaConfig {
-                    rpc_url,
-                    fee_payer_keypair,
-                    merkle_tree,
-                    tree_config,
-                    metadata_base_uri: env::var("CHULLA_METADATA_BASE_URI")
-                        .unwrap_or_else(|_| "https://example.com/tickets".to_string()),
-                    core_collection: optional("CHULLA_CORE_COLLECTION"),
-                })
-            }
-            _ => None,
-        };
-
         Ok(Self {
             bind_addr,
             supabase_url: required("SUPABASE_URL")?.trim_end_matches('/').to_string(),
@@ -87,7 +58,7 @@ impl Config {
             qr_signing_key: required("CHULLA_QR_SIGNING_KEY")?,
             payment_webhook_secret: required("CHULLA_PAYMENT_WEBHOOK_SECRET")?,
             mock_payments,
-            solana,
+            solana: SolanaConfig::from_env(),
             das_mode: env::var("DAS_MODE").unwrap_or_else(|_| "mock".to_string()),
             das_url: optional("DAS_URL"),
             helius_api_key: optional("HELIUS_API_KEY"),

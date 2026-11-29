@@ -1,5 +1,4 @@
 use crate::{
-    config::SolanaConfig,
     das::AssetProofData,
     error::{ApiError, ApiResult},
 };
@@ -30,6 +29,78 @@ use solana_sdk::{
     transaction::Transaction,
 };
 use std::str::FromStr;
+
+/// Placeholder para las claves que los comandos de administración no usan.
+const UNSET_PUBKEY: &str = "11111111111111111111111111111111";
+
+/// Configuración de Solana: RPC, wallet que paga las transacciones y árbol/colección
+/// donde se mintean los boletos.
+#[derive(Clone)]
+pub struct SolanaConfig {
+    pub rpc_url: String,
+    pub fee_payer_keypair: String,
+    pub merkle_tree: String,
+    pub tree_config: String,
+    pub metadata_base_uri: String,
+    pub core_collection: Option<String>,
+}
+
+impl SolanaConfig {
+    /// Configuración del servidor. `None` si falta alguna variable: la app arranca sin minteo.
+    pub fn from_env() -> Option<Self> {
+        let optional = |name: &str| std::env::var(name).ok().filter(|value| !value.is_empty());
+
+        match (
+            std::env::var("SOLANA_RPC_URL"),
+            std::env::var("SOLANA_FEE_PAYER_KEYPAIR"),
+            std::env::var("CHULLA_MERKLE_TREE"),
+            std::env::var("CHULLA_TREE_CONFIG"),
+        ) {
+            (Ok(rpc_url), Ok(fee_payer_keypair), Ok(merkle_tree), Ok(tree_config)) => Some(Self {
+                rpc_url,
+                fee_payer_keypair,
+                merkle_tree,
+                tree_config,
+                metadata_base_uri: std::env::var("CHULLA_METADATA_BASE_URI")
+                    .unwrap_or_else(|_| "https://example.com/tickets".to_string()),
+                core_collection: optional("CHULLA_CORE_COLLECTION"),
+            }),
+            _ => None,
+        }
+    }
+
+    /// Configuración mínima para los comandos de administración (`--create-tree`,
+    /// `--create-collection`): solo necesitan RPC y wallet pagadora.
+    fn admin_from_env() -> Result<Self, String> {
+        Ok(Self {
+            rpc_url: std::env::var("SOLANA_RPC_URL")
+                .map_err(|_| String::from("missing SOLANA_RPC_URL"))?,
+            fee_payer_keypair: std::env::var("SOLANA_FEE_PAYER_KEYPAIR")
+                .map_err(|_| String::from("missing SOLANA_FEE_PAYER_KEYPAIR"))?,
+            merkle_tree: UNSET_PUBKEY.to_string(),
+            tree_config: UNSET_PUBKEY.to_string(),
+            metadata_base_uri: String::new(),
+            core_collection: None,
+        })
+    }
+}
+
+/// Comando `--create-tree`: crea el árbol de Merkle y muestra sus claves.
+pub fn run_create_tree() -> Result<(), String> {
+    let minter = Minter::new(&SolanaConfig::admin_from_env()?)?;
+    let (tree, tree_config) = minter.create_tree(20, 256)?;
+    println!("CHULLA_MERKLE_TREE={tree}");
+    println!("CHULLA_TREE_CONFIG={tree_config}");
+    Ok(())
+}
+
+/// Comando `--create-collection`: crea la colección Core y muestra su clave.
+pub fn run_create_collection() -> Result<(), String> {
+    let minter = Minter::new(&SolanaConfig::admin_from_env()?)?;
+    let collection = minter.create_collection()?;
+    println!("CHULLA_CORE_COLLECTION={collection}");
+    Ok(())
+}
 
 pub struct Minter {
     rpc: RpcClient,
